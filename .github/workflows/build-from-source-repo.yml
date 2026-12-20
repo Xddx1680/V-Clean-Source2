@@ -1,0 +1,121 @@
+name: Build V-Clean-Source (from tanakorn1680)
+
+# Checks out tanakorn1680/V-Clean-Source into ./src and builds it on THIS account's runners.
+# Nothing is copied into this repository, so it always builds the newest code.
+#
+# If tanakorn1680/V-Clean-Source is PRIVATE, add a repository secret named SOURCE_REPO_TOKEN
+# (Settings > Secrets and variables > Actions): a classic PAT of tanakorn1680 with scope `repo`,
+# or a fine-grained PAT with Contents: Read on V-Clean-Source. If it is public, no secret is needed.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit of tanakorn1680/V-Clean-Source"
+        required: false
+        default: "main"
+  push:
+    paths:
+      - ".github/workflows/build-from-source-repo.yml"
+
+permissions:
+  contents: write
+
+env:
+  SOURCE_REPO: tanakorn1680/V-Clean-Source
+
+jobs:
+  android-debug:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source repo (tanakorn1680/V-Clean-Source)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ github.event.inputs.ref || 'main' }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          fetch-depth: 1
+
+      - name: Show source commit
+        working-directory: src
+        run: |
+          git log -1 --format='source commit: %H %s'
+          echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Install Android SDK platform
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.8.1"
+          build-root-directory: src
+
+      - name: Build Android app and run JVM tests
+        working-directory: src
+        run: |
+          gradle :app:assembleDebug :app:testDebugUnitTest :modules:custom-server:test :modules:custom-server-android:test :modules:game-launch:test :modules:game-launch-android:test \
+            --no-daemon --stacktrace
+
+      - name: Summarize failed unit tests
+        if: failure()
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+          for f in sorted(glob.glob('app/build/test-results/testDebugUnitTest/*.xml')):
+              for tc in ET.parse(f).getroot().iter('testcase'):
+                  for fl in list(tc.findall('failure')) + list(tc.findall('error')):
+                      print('TESTFAIL', tc.get('classname'), tc.get('name'))
+                      print('    message:', (fl.get('message') or '')[:900].replace('\n', ' | '))
+                      shown = 0
+                      for ln in (fl.text or '').splitlines():
+                          if ('com.openiv' in ln or 'com.thegwchr' in ln) and shown < 6:
+                              print('   ', ln.strip())
+                              shown += 1
+          PY
+
+      - name: Upload APK
+        id: apk_artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: v-clean-source-debug
+          path: src/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 5
+
+      - name: Publish APK to GitHub Release when artifact upload fails
+        if: steps.apk_artifact.outcome == 'failure'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_id }}-${{ github.run_attempt }}
+          name: "V-Clean-Source build #${{ github.run_number }}"
+          body: |
+            Built from ${{ env.SOURCE_REPO }} at `${{ env.SOURCE_SHA }}`.
+            Fallback because the Actions artifact upload failed.
+          files: src/app/build/outputs/apk/debug/*.apk
+          fail_on_unmatched_files: true
+          prerelease: true
+          make_latest: false
