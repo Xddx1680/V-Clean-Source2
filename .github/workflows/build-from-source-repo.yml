@@ -3,6 +3,10 @@ name: Build V-Clean-Source (from tanakorn1680)
 # Checks out tanakorn1680/V-Clean-Source into ./src and builds it on THIS account's runners.
 # Nothing is copied into this repository, so it always builds the newest code.
 #
+# The APK is NOT stored as an Actions artifact (saves artifact space). After a successful build it is
+# uploaded to the release "lastest" (tag v1) of THIS repository and replaces the APK of the previous build.
+# Only one APK is kept there.
+#
 # If tanakorn1680/V-Clean-Source is PRIVATE, add a repository secret named SOURCE_REPO_TOKEN
 # (Settings > Secrets and variables > Actions): a classic PAT of tanakorn1680 with scope `repo`,
 # or a fine-grained PAT with Contents: Read on V-Clean-Source. If it is public, no secret is needed.
@@ -15,18 +19,17 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Branch, tag or commit of tanakorn1680/V-Clean-Source"
+        description: "Branch, tag or full 40-character commit of tanakorn1680/V-Clean-Source"
         required: false
         default: "main"
-  push:
-    paths:
-      - ".github/workflows/build-from-source-repo.yml"
 
 permissions:
   contents: write
 
 env:
   SOURCE_REPO: tanakorn1680/V-Clean-Source
+  RELEASE_TAG: v1
+  RELEASE_TITLE: lastest
 
 jobs:
   android-debug:
@@ -96,26 +99,34 @@ jobs:
                               shown += 1
           PY
 
-      - name: Upload APK
-        id: apk_artifact
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: v-clean-source-debug
-          path: src/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 5
-
-      - name: Publish APK to GitHub Release when artifact upload fails
-        if: steps.apk_artifact.outcome == 'failure'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_id }}-${{ github.run_attempt }}
-          name: "V-Clean-Source build #${{ github.run_number }}"
-          body: |
-            Built from ${{ env.SOURCE_REPO }} at `${{ env.SOURCE_SHA }}`.
-            Fallback because the Actions artifact upload failed.
-          files: src/app/build/outputs/apk/debug/*.apk
-          fail_on_unmatched_files: true
-          prerelease: true
-          make_latest: false
+      - name: Publish APK to release "lastest" (replaces the previous APK)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk="$(ls src/app/build/outputs/apk/debug/*.apk | head -n1)"
+          test -f "$apk"
+          mkdir -p out
+          cp "$apk" out/app-debug.apk
+          ls -l out/app-debug.apk
+          sha="$(sha256sum out/app-debug.apk | cut -d' ' -f1)"
+          src_msg="$(git -C src log -1 --format=%s)"
+          {
+            echo "Latest APK. Each new build replaces the previous APK of this release."
+            echo
+            echo "Source: ${SOURCE_REPO} at ${SOURCE_SHA}"
+            echo "Commit: ${src_msg}"
+            echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "SHA-256 (app-debug.apk): ${sha}"
+          } > out/notes.txt
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TITLE" --notes-file out/notes.txt --prerelease --target main
+          fi
+          # remove every APK that is already in the release, then upload the new one
+          for name in $(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'); do
+            gh release delete-asset "$RELEASE_TAG" "$name" --repo "$GITHUB_REPOSITORY" --yes
+          done
+          gh release upload "$RELEASE_TAG" out/app-debug.apk --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TITLE" --notes-file out/notes.txt
+          echo "Release assets now:"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size) bytes"'
