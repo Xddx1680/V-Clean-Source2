@@ -1,0 +1,71 @@
+name: Import clean_logo.png into tanakorn1680/V-Clean-Source
+
+# Runs on THIS account's runners because Actions of tanakorn1680/V-Clean-Source do not start.
+# Needs the secret SOURCE_REPO_TOKEN (classic PAT of tanakorn1680 with scope `repo`: read V-clean, push V-Clean-Source).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import-clean-logo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the token is configured
+        env:
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          if [ -z "$SOURCE_REPO_TOKEN" ]; then
+            echo "::error::SOURCE_REPO_TOKEN is not configured in this repository."
+            exit 1
+          fi
+
+      - name: Checkout destination (tanakorn1680/V-Clean-Source)
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+
+      - name: Checkout reference (tanakorn1680/V-clean)
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-clean
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: reference
+          sparse-checkout: work/launcher/assets
+
+      - name: Copy exact clean_logo.png and verify byte identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_root="reference/work/launcher/assets"
+          target_root="dest/app/src/main/assets"
+          file="clean_logo.png"
+          test -f "$source_root/$file"
+          install -D -m 0644 "$source_root/$file" "$target_root/$file"
+          cmp -- "$source_root/$file" "$target_root/$file"
+          hash="$(sha256sum "$source_root/$file" | cut -d' ' -f1)"
+          printf '%s  %s\n' "$hash" "$file" > "$target_root/REFERENCE-CLEAN-LOGO.sha256"
+          echo "Verified $file byte-for-byte."
+          cat "$target_root/REFERENCE-CLEAN-LOGO.sha256"
+          ls -l "$target_root/$file"
+          file "$target_root/$file"
+
+      - name: Commit and push to tanakorn1680/V-Clean-Source
+        working-directory: dest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/clean_logo.png app/src/main/assets/REFERENCE-CLEAN-LOGO.sha256
+          if git diff --cached --quiet; then
+            echo "No asset changes to commit."
+          else
+            git commit -m "S3: import verified clean_logo.png (Trainer knob) from V-clean reference"
+            git push origin HEAD:main
+          fi
