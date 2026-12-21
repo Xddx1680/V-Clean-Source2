@@ -1,0 +1,111 @@
+name: APK diff against the reference APK
+
+# Read-only. Compares the APK of release v1 of THIS repository (the latest build of
+# tanakorn1680/V-Clean-Source) with launcher-aligned-debugSigned.apk of the draft release
+# "Custom server build" in tanakorn1680/V-clean. Prints counts and sizes per folder, files only on
+# one side, files whose bytes differ (assets, lib), compression methods and a manifest diff.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download both APKs
+        env:
+          NEW_TOKEN: ${{ github.token }}
+          REF_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          GH_TOKEN="$NEW_TOKEN" gh release download v1 --repo "$GITHUB_REPOSITORY" -p app-debug.apk -O new.apk
+          GH_TOKEN="$NEW_TOKEN" gh release view v1 --repo "$GITHUB_REPOSITORY" --json body --jq .body | head -n 6
+          export GH_TOKEN="$REF_TOKEN"
+          id=$(gh api repos/tanakorn1680/V-clean/releases --paginate --jq '.[] | select(.name | startswith("Custom server build")) | .assets[] | select(.name=="launcher-aligned-debugSigned.apk") | .id' | head -n1)
+          echo "reference asset id: $id"
+          test -n "$id"
+          gh api -H "Accept: application/octet-stream" "repos/tanakorn1680/V-clean/releases/assets/$id" > ref.apk
+          ls -l new.apk ref.apk
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Install build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "build-tools;36.0.0" >/dev/null
+
+      - name: Compare
+        run: |
+          python3 - <<'PY'
+          import zipfile, hashlib, collections, difflib, subprocess, os
+          def load(p):
+              z = zipfile.ZipFile(p)
+              return z, {i.filename: i for i in z.infolist() if not i.is_dir()}
+          zr, r = load('ref.apk')
+          zn, n = load('new.apk')
+          def group(name):
+              parts = name.split('/')
+              if name.startswith('classes') and name.endswith('.dex'):
+                  return 'dex'
+              if parts[0] == 'assets':
+                  return '/'.join(parts[:2]) if len(parts) > 2 else name
+              if parts[0] in ('res', 'lib', 'META-INF') and len(parts) > 1:
+                  return parts[0] + '/' + (parts[1] if parts[0] == 'lib' else '')
+              return name
+          def table(d):
+              t = collections.defaultdict(lambda: [0, 0])
+              for k, i in d.items():
+                  g = group(k)
+                  t[g][0] += 1
+                  t[g][1] += i.file_size
+              return t
+          tr, tn = table(r), table(n)
+          print('== per group: ref count/size | new count/size (only rows that differ) ==')
+          for g in sorted(set(tr) | set(tn)):
+              a, b = tr.get(g, [0, 0]), tn.get(g, [0, 0])
+              if a != b:
+                  print(f'{g:45} {a[0]:5} {a[1]:>10} | {b[0]:5} {b[1]:>10}')
+          print('== totals ==', len(r), 'ref files,', len(n), 'new files')
+          skip = lambda k: k.startswith('META-INF/') or (k.startswith('classes') and k.endswith('.dex'))
+          only_r = sorted(k for k in r if k not in n and not skip(k))
+          only_n = sorted(k for k in n if k not in r and not skip(k))
+          print('== only in REFERENCE (%d, res/ shown last, max 120) ==' % len(only_r))
+          for k in [x for x in only_r if not x.startswith('res/')][:120]: print(' ', k, r[k].file_size)
+          rr = [x for x in only_r if x.startswith('res/')]
+          print('  res/ only in ref:', len(rr), rr[:15])
+          print('== only in NEW (%d, max 120) ==' % len(only_n))
+          for k in [x for x in only_n if not x.startswith('res/')][:120]: print(' ', k, n[k].file_size)
+          rn = [x for x in only_n if x.startswith('res/')]
+          print('  res/ only in new:', len(rn), rn[:15])
+          print('== same name, different bytes (assets, lib, max 100) ==')
+          shown = 0
+          for k in sorted(set(r) & set(n)):
+              if skip(k) or k in ('AndroidManifest.xml', 'resources.arsc') or k.startswith('res/'):
+                  continue
+              if r[k].file_size != n[k].file_size or hashlib.sha256(zr.read(k)).digest() != hashlib.sha256(zn.read(k)).digest():
+                  shown += 1
+                  if shown <= 100: print(' ', k, r[k].file_size, '->', n[k].file_size)
+          print('  total differing:', shown)
+          print('== compression method (0 stored, 8 deflated) by group, assets and lib ==')
+          for name, d in (('ref', r), ('new', n)):
+              c = collections.Counter()
+              for k, i in d.items():
+                  if k.startswith(('assets/', 'lib/', 'res/')):
+                      c[(k.split('/')[0], i.compress_type)] += 1
+              print(name, dict(sorted(c.items())))
+          def tree(p):
+              aapt2 = [os.path.join(dp, 'aapt2') for dp, dn, fn in os.walk(os.environ['ANDROID_HOME'] + '/build-tools') if 'aapt2' in fn][0]
+              out = subprocess.run([aapt2, 'dump', 'xmltree', '--file', 'AndroidManifest.xml', p], capture_output=True, text=True).stdout
+              import re
+              return [re.sub(r'\(line=\d+\)', '', l).rstrip() for l in out.splitlines()]
+          a, b = tree('ref.apk'), tree('new.apk')
+          print('== manifest diff (aapt2 xmltree, - reference, + new) ==')
+          for l in difflib.unified_diff(a, b, 'ref', 'new', n=0, lineterm=''):
+              print(l)
+          PY
