@@ -1,0 +1,59 @@
+name: Which missing assets do the engine binaries name
+
+# Read-only. Lists the assets of the reference APK that tanakorn1680/V-Clean-Source lacks, then searches
+# the strings of assets/engine/*.bin and lib/*.so for each name.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source assets
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: app/src/main/assets
+
+      - name: Download the reference APK
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          id=$(gh api repos/tanakorn1680/V-clean/releases --paginate --jq '.[] | select(.name | startswith("Custom server build")) | .assets[] | select(.name=="launcher-aligned-debugSigned.apk") | .id' | head -n1)
+          test -n "$id"
+          gh api -H "Accept: application/octet-stream" "repos/tanakorn1680/V-clean/releases/assets/$id" > ref.apk
+          mkdir x && cd x && unzip -q ../ref.apk 'assets/*' 'lib/*'
+
+      - name: Compare and search
+        run: |
+          set -euo pipefail
+          (cd x/assets && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > ref.txt
+          (cd src/app/src/main/assets && find . -type f | sed 's|^\./||' | LC_ALL=C sort) > ours.txt
+          LC_ALL=C comm -23 ref.txt ours.txt > missing.txt
+          echo "== MISSING $(wc -l < missing.txt)"
+          while IFS= read -r f; do echo "MISS $f $(stat -c %s "x/assets/$f")"; done < missing.txt
+          for b in x/assets/engine/*.bin x/lib/*/*.so; do
+            strings -a -n 3 "$b" > s.txt
+            while IFS= read -r f; do
+              base=$(basename "$f"); stem="${base%.*}"
+              full=$(grep -cF -- "$base" s.txt || true)
+              part=$(grep -cF -- "$stem" s.txt || true)
+              if [ "$full" != 0 ] || [ "$part" != 0 ]; then
+                echo "HIT $(basename "$b") :: $f :: name=$full stem=$part"
+                grep -F -- "$stem" s.txt | cut -c1-160 | sort -u | head -n 6 | sed 's/^/      /' || true
+              fi
+            done < missing.txt
+          done
+          echo "== asset-like paths the engines name"
+          for b in x/assets/engine/*.bin; do
+            echo "### $(basename "$b")"
+            strings -a -n 4 "$b" | grep -E '^[A-Za-z0-9_%./-]*(savedata|hud|ui|touch|launcher|engine)/[A-Za-z0-9_%./-]*$|^[A-Za-z0-9_%.-]+\.(list|conf|otf|ttf|mp4|png)$' | sort -u | head -n 80 || true
+          done
+          echo "== done =="
