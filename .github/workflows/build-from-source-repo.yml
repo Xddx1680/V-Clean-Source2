@@ -74,6 +74,18 @@ jobs:
           gradle-version: "9.8.1"
           build-root-directory: src
 
+      - name: Restore the fixed signing key
+        env:
+          DEV_KEYSTORE_B64: ${{ secrets.DEV_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DEV_KEYSTORE_B64" ]; then
+            echo "::warning::DEV_KEYSTORE_B64 is not set: this APK gets a one-off key and cannot update an installed one."
+          else
+            printf '%s' "$DEV_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/dev.keystore"
+            echo "DEV_KEYSTORE_FILE=$RUNNER_TEMP/dev.keystore" >> "$GITHUB_ENV"
+          fi
+
       - name: Build Android app and run JVM tests
         working-directory: src
         run: |
@@ -98,6 +110,11 @@ jobs:
                               print('   ', ln.strip())
                               shown += 1
           PY
+
+      - name: Show APK signer
+        run: |
+          apk="$(ls src/app/build/outputs/apk/debug/*.apk | head -n1)"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -i 'SHA-256'
 
       - name: Publish APK to release "lastest" (replaces the previous APK)
         env:
