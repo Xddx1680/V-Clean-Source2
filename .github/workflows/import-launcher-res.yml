@@ -1,0 +1,69 @@
+name: Import launcher icon res into tanakorn1680/V-Clean-Source
+
+# MASTER_PLAN Phase 5b: the source APK had no res/. Copies the launcher icons and values/colors.xml from the
+# reference, byte-verified with cmp. Not copied: values/public.xml (fixed ids of the decoded APK) and
+# drawable/preload_check.xml (only read by UpdateActivity, behind the S8 gate).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import-launcher-res:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout destination (tanakorn1680/V-Clean-Source)
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+          sparse-checkout: docs
+          sparse-checkout-cone-mode: true
+
+      - name: Checkout reference (tanakorn1680/V-clean)
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-clean
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: reference
+          sparse-checkout: work/launcher/res
+          sparse-checkout-cone-mode: true
+
+      - name: Copy and verify byte identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="$PWD/reference/work/launcher/res"
+          dst="$PWD/dest/app/src/main/res"
+          manifest="$PWD/dest/docs/REFERENCE-LAUNCHER-RES.sha256"
+          cd "$src"
+          files=$(ls mipmap-*/ic_launcher*.png values/colors.xml)
+          for f in $files; do
+            mkdir -p "$dst/$(dirname "$f")"
+            cp "$f" "$dst/$f"
+            cmp "$f" "$dst/$f"
+          done
+          sha256sum $files > "$manifest"
+          cat "$manifest"
+          file $files
+          cd "$dst" && sha256sum -c "$manifest"
+
+      - name: Commit and push
+        working-directory: dest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --sparse app/src/main/res docs/REFERENCE-LAUNCHER-RES.sha256
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Res: import launcher icons and colors.xml from V-clean reference (cmp + sha256 manifest)"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
