@@ -1,0 +1,188 @@
+name: Generate Thai tables into tanakorn1680/V-Clean-Source
+
+# Same route as import-pipeline-seed.yml (needs the secret SOURCE_REPO_TOKEN).
+# Reads the reference Smali CleanThai.smali (arrays OWN and LAUNCHER of [english, thai] pairs), runs the
+# constant-pool code of its <clinit> in a small register simulator, checks every array is complete, and writes
+#   app/src/main/assets/language/th_own.json       (CleanThai.OWN)
+#   app/src/main/assets/language/th_launcher.json  (CleanThai.LAUNCHER)
+# as JSON arrays of [english, thai] pairs in the original order, plus a sha256 of the Smali it was read from.
+# Nothing is typed by hand: the pairs are decoded from the Smali string constants.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  thai-tables:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the token is configured
+        env:
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          if [ -z "$SOURCE_REPO_TOKEN" ]; then
+            echo "::error::SOURCE_REPO_TOKEN is not configured in this repository."
+            exit 1
+          fi
+
+      - name: Checkout destination (tanakorn1680/V-Clean-Source)
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+          sparse-checkout: app/src/main/assets
+          sparse-checkout-cone-mode: true
+
+      - name: Checkout reference (tanakorn1680/V-clean)
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-clean
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: reference
+          sparse-checkout: work/launcher/smali_classes5/com/thegwchr/fuzzy
+          sparse-checkout-cone-mode: true
+
+      - name: Generate the tables from the Smali
+        shell: bash
+        run: |
+          set -euo pipefail
+          src="reference/work/launcher/smali_classes5/com/thegwchr/fuzzy/CleanThai.smali"
+          dst="dest/app/src/main/assets/language"
+          test -f "$src"
+          mkdir -p "$dst"
+          python3 - "$src" "$dst" <<'PY'
+          import json, re, sys
+
+          src, dst = sys.argv[1], sys.argv[2]
+
+          def decode(s):
+              out = []
+              i = 0
+              while i < len(s):
+                  c = s[i]
+                  if c != '\\':
+                      out.append(c)
+                      i += 1
+                      continue
+                  n = s[i + 1]
+                  if n == 'u':
+                      out.append(chr(int(s[i + 2:i + 6], 16)))
+                      i += 6
+                  elif n == 'n':
+                      out.append('\n'); i += 2
+                  elif n == 't':
+                      out.append('\t'); i += 2
+                  elif n == 'r':
+                      out.append('\r'); i += 2
+                  elif n in '"\'\\':
+                      out.append(n); i += 2
+                  else:
+                      raise ValueError('unknown escape \\' + n + ' in ' + s[:60])
+              return ''.join(out).encode('utf-16', 'surrogatepass').decode('utf-16')
+
+          R = r'(v\d+)'
+          re_cs = re.compile(r'^\s*const-string(?:/jumbo)?\s+' + R + r',\s*"(.*)"\s*$')
+          re_int = re.compile(r'^\s*const(?:/4|/16|/high16)?\s+' + R + r',\s*(-?0x[0-9a-fA-F]+)')
+          re_new = re.compile(r'^\s*new-array\s+' + R + r',\s*' + R + r',\s*\[\[Ljava/lang/String;')
+          re_fill = re.compile(r'^\s*filled-new-array\s+\{([^}]*)\},\s*\[Ljava/lang/String;')
+          re_fillr = re.compile(r'^\s*filled-new-array/range\s+\{' + R + r'\s*\.\.\s*' + R + r'\}')
+          re_res = re.compile(r'^\s*move-result-object\s+' + R)
+          re_aput = re.compile(r'^\s*aput-object\s+' + R + r',\s*' + R + r',\s*' + R)
+          re_mov = re.compile(r'^\s*move-object(?:/from16|/16)?\s+' + R + r',\s*' + R)
+          re_sput = re.compile(r'^\s*sput-object\s+' + R + r',\s*L[^;]+;->(\w+):\[\[Ljava/lang/String;')
+
+          regs = {}
+          last = None
+          sized = {}
+          arrays = {}
+          for number, line in enumerate(open(src, encoding='utf-8'), 1):
+              line = line.rstrip('\n')
+              m = re_cs.match(line)
+              if m:
+                  regs[m.group(1)] = decode(m.group(2)); continue
+              m = re_int.match(line)
+              if m:
+                  regs[m.group(1)] = int(m.group(2), 16); continue
+              m = re_new.match(line)
+              if m:
+                  size = regs[m.group(2)]
+                  assert isinstance(size, int), number
+                  arr = [None] * size
+                  regs[m.group(1)] = arr
+                  sized[id(arr)] = size
+                  continue
+              m = re_fill.match(line)
+              if m:
+                  names = [x.strip() for x in m.group(1).split(',') if x.strip()]
+                  last = tuple(regs[x] for x in names)
+                  continue
+              m = re_fillr.match(line)
+              if m:
+                  a, b = int(m.group(1)[1:]), int(m.group(2)[1:])
+                  last = tuple(regs['v%d' % k] for k in range(a, b + 1))
+                  continue
+              m = re_res.match(line)
+              if m:
+                  regs[m.group(1)] = last; continue
+              m = re_mov.match(line)
+              if m:
+                  regs[m.group(1)] = regs[m.group(2)]; continue
+              m = re_aput.match(line)
+              if m:
+                  arr = regs[m.group(2)]
+                  idx = regs[m.group(3)]
+                  assert isinstance(arr, list) and isinstance(idx, int), number
+                  assert arr[idx] is None, 'index written twice: %d (line %d)' % (idx, number)
+                  arr[idx] = regs[m.group(1)]
+                  continue
+              m = re_sput.match(line)
+              if m:
+                  arrays[m.group(2)] = regs[m.group(1)]; continue
+
+          assert sorted(arrays) == ['LAUNCHER', 'OWN'], sorted(arrays)
+          names = {'OWN': 'th_own.json', 'LAUNCHER': 'th_launcher.json'}
+          for name, arr in arrays.items():
+              assert len(arr) == sized[id(arr)], name
+              seen = {}
+              dup = 0
+              for k, pair in enumerate(arr):
+                  assert pair is not None, '%s[%d] is empty' % (name, k)
+                  assert isinstance(pair, tuple) and len(pair) == 2, '%s[%d] %r' % (name, k, pair)
+                  assert all(isinstance(x, str) and x for x in pair), '%s[%d] %r' % (name, k, pair)
+                  if pair[0] in seen and seen[pair[0]] != pair[1]:
+                      dup += 1
+                  seen[pair[0]] = pair[1]
+              path = dst + '/' + names[name]
+              with open(path, 'w', encoding='utf-8', newline='\n') as f:
+                  json.dump([list(p) for p in arr], f, ensure_ascii=False, indent=0)
+                  f.write('\n')
+              print('%s: %d pairs, %d distinct english keys, %d keys with conflicting thai, written to %s'
+                    % (name, len(arr), len(seen), dup, path))
+          PY
+          ( cd "reference/work/launcher/smali_classes5/com/thegwchr/fuzzy" && sha256sum CleanThai.smali ) > "$dst/REFERENCE-LANGUAGE.sha256"
+          cat "$dst/REFERENCE-LANGUAGE.sha256"
+          ls -l "$dst"
+          head -c 600 "$dst/th_own.json"
+          echo
+          head -c 600 "$dst/th_launcher.json"
+          echo
+
+      - name: Commit and push to tanakorn1680/V-Clean-Source
+        working-directory: dest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/language
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Assets: Thai tables generated from reference CleanThai.smali (OWN and LAUNCHER, sha256 manifest)"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
