@@ -1,0 +1,58 @@
+name: Import hud/font.bin into tanakorn1680/V-Clean-Source
+
+# Copies ONE file, byte-verified with cmp. Why: assets/engine/e161.bin and e173.bin log
+# "[perfhud] no hud/font.bin in the APK: the performance HUD will refuse to show".
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import-hud-font:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout destination
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+          sparse-checkout: app/src/main/assets
+
+      - name: Checkout reference
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-clean
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: reference
+          sparse-checkout: work/launcher/assets/hud
+
+      - name: Copy and verify
+        run: |
+          set -euo pipefail
+          src=reference/work/launcher/assets
+          dst=dest/app/src/main/assets
+          mkdir -p "$dst/hud"
+          cp "$src/hud/font.bin" "$dst/hud/font.bin"
+          cmp "$src/hud/font.bin" "$dst/hud/font.bin"
+          ( cd "$src" && sha256sum hud/font.bin ) > "$dst/REFERENCE-HUD-FONT.sha256"
+          ( cd "$dst" && sha256sum -c REFERENCE-HUD-FONT.sha256 )
+          ls -l "$dst/hud"
+
+      - name: Commit and push
+        working-directory: dest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/hud/font.bin app/src/main/assets/REFERENCE-HUD-FONT.sha256
+          if git diff --cached --quiet; then
+            echo "No asset changes to commit."
+          else
+            git commit -m "Assets: import hud/font.bin from the reference (engine performance HUD)"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
