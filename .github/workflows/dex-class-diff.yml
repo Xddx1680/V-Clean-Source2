@@ -1,0 +1,64 @@
+name: Dex class list of the reference APK against work/launcher Smali
+
+# Read-only. Lists the classes in launcher-aligned-debugSigned.apk (draft release "Custom server build" of
+# tanakorn1680/V-clean) and the classes of the Smali tree work/launcher/smali* of the same repository, then prints
+# the differences. Tells whether the reference APK was built from that Smali tree.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  classes:
+    runs-on: ubuntu-latest
+    env:
+      TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+    steps:
+      - name: Download the reference APK
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          id=$(gh api repos/tanakorn1680/V-clean/releases --paginate --jq '.[] | select(.name | startswith("Custom server build")) | .assets[] | select(.name=="launcher-aligned-debugSigned.apk") | .id' | head -n1)
+          test -n "$id"
+          gh api -H "Accept: application/octet-stream" "repos/tanakorn1680/V-clean/releases/assets/$id" > ref.apk
+          mkdir x && cd x && unzip -q ../ref.apk 'classes*.dex'
+          ls -l
+
+      - name: Fetch work/launcher Smali (sparse)
+        run: |
+          set -euo pipefail
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" clone --depth 1 --filter=blob:none --no-checkout https://github.com/tanakorn1680/V-clean.git v
+          cd v
+          git sparse-checkout set --no-cone '/work/launcher/smali*/'
+          git -c http.extraheader="$auth" checkout
+          ls work/launcher
+          git log -1 --format='V-clean commit: %H %cI %s'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Install build-tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "build-tools;36.0.0" >/dev/null
+
+      - name: Compare
+        run: |
+          set -euo pipefail
+          dexdump=$(find "$ANDROID_HOME/build-tools" -name dexdump | head -n1)
+          for f in x/classes*.dex; do "$dexdump" -h "$f" | grep "Class descriptor" | sed -E "s/.*'L(.*);'.*/\1/" ; done | sort -u > apk.txt
+          (cd v/work/launcher && find smali* -name '*.smali' | sed -E 's#^smali[^/]*/##; s#\.smali$##') | sort -u > tree.txt
+          wc -l apk.txt tree.txt
+          comm -23 apk.txt tree.txt > only_apk.txt
+          comm -13 apk.txt tree.txt > only_tree.txt
+          echo "== classes only in the reference APK: $(wc -l < only_apk.txt) =="
+          head -n 150 only_apk.txt
+          echo "== classes only in the Smali tree: $(wc -l < only_tree.txt) =="
+          head -n 150 only_tree.txt
+          echo "== done =="
