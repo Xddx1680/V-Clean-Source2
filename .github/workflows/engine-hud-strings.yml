@@ -1,0 +1,37 @@
+name: Which HUD strings the reference engine binaries hold
+
+# Read-only. so-asset-names.yml looked only at lib/*.so and classes*.dex, not at assets/engine/*.bin (the engine itself).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  strings:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the reference APK
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          id=$(gh api repos/tanakorn1680/V-clean/releases --paginate --jq '.[] | select(.name | startswith("Custom server build")) | .assets[] | select(.name=="launcher-aligned-debugSigned.apk") | .id' | head -n1)
+          test -n "$id"
+          gh api -H "Accept: application/octet-stream" "repos/tanakorn1680/V-clean/releases/assets/$id" > ref.apk
+          mkdir x && cd x && unzip -q ../ref.apk 'assets/engine/*' 'assets/hud/*'
+          ls -l assets/engine assets/hud
+
+      - name: Search
+        run: |
+          cd x
+          for f in assets/engine/*; do
+            echo "### $f"
+            file "$f"
+            strings -a -n 4 "$f" | grep -E 'hud/|font\.bin|chalet|\.otf' | sort -u | head -n 40 || true
+            echo "--- fps / perf"
+            strings -a -n 3 "$f" | grep -E '(^|[^A-Za-z])FPS([^A-Za-z]|$)|[Pp]erf([Hh]ud|[Bb]ar|[Oo]verlay)|PERF|androidHud|-android[A-Za-z]+|GTAV_[A-Z_]*(HUD|FPS|PERF|STATS)' | sort -u | head -n 120 || true
+          done
+          echo "--- font.bin header"
+          xxd assets/hud/font.bin | head -n 4 || true
+          echo "== done =="
