@@ -1,0 +1,39 @@
+name: Which assets do the reference native libraries name
+
+# Read-only. Downloads launcher-aligned-debugSigned.apk of the draft release "Custom server build" in
+# tanakorn1680/V-clean and searches the strings of every lib/*.so and every classes*.dex for the names of the
+# assets that the source APK still lacks. A hit in a .so means native code may read that asset.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the reference APK
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          id=$(gh api repos/tanakorn1680/V-clean/releases --paginate --jq '.[] | select(.name | startswith("Custom server build")) | .assets[] | select(.name=="launcher-aligned-debugSigned.apk") | .id' | head -n1)
+          test -n "$id"
+          gh api -H "Accept: application/octet-stream" "repos/tanakorn1680/V-clean/releases/assets/$id" > ref.apk
+          mkdir x && cd x && unzip -q ../ref.apk 'lib/*' 'classes*.dex'
+          ls -l lib/*/ | head -n 30
+
+      - name: Search
+        run: |
+          cd x
+          names='font.bin|clean_loading|ns_logo|origins.conf|preload-url|build-stamp|NOTICE|clean_test_dlcs|ns_dlclist|ns_gameconfig|ns_story_dlclist|ns_test_dlclist|skin_data|hud/|savedata/|gwsc.properties|pipeline-seed'
+          for f in lib/*/*.so classes*.dex; do
+            hits=$(strings -a -n 5 "$f" | grep -E "$names" | sort -u | head -n 25 || true)
+            if [ -n "$hits" ]; then
+              echo "### $f"
+              echo "$hits"
+            fi
+          done
+          echo "== done =="
