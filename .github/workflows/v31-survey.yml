@@ -1,0 +1,99 @@
+name: V3.1 survey (read-only)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out V-Clean-Source
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+      - name: Download APKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download Input_APK -R Freed1680/APKde -p NSlauncherV3.1.apk -p launcher.V3.0.apk
+          sha256sum NSlauncherV3.1.apk launcher.V3.0.apk
+          "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n1)/aapt2" dump packagename NSlauncherV3.1.apk
+      - name: Decompile
+        run: |
+          curl -sSLf -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
+          unzip -q jadx.zip -d jadx
+          for v in 31:NSlauncherV3.1.apk 30:launcher.V3.0.apk; do
+            jadx/bin/jadx -r --show-bad-code --no-debug-info -d out${v%%:*} ${v#*:} > jadx${v%%:*}.log 2>&1 || true
+            tail -n 3 jadx${v%%:*}.log
+          done
+      - name: Compare
+        run: |
+          cat > survey.py <<'EOF'
+          import os, re, zipfile, hashlib
+          LIT = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+          def classes(root):
+              base = os.path.join(root, 'sources')
+              found = {}
+              for d, _, files in os.walk(base):
+                  rel = os.path.relpath(d, base)
+                  if not rel.startswith(('com/thegwchr', 'com/openiv')):
+                      continue
+                  for f in files:
+                      if f.endswith('.java'):
+                          found[os.path.join(rel, f)[:-5]] = open(os.path.join(d, f), errors='replace').read()
+              return found
+          new, old = classes('out31'), classes('out30')
+          source = ''
+          for d, _, files in os.walk('src/app/src/main'):
+              for f in files:
+                  if f.endswith(('.kt', '.java', '.json')):
+                      source += open(os.path.join(d, f), errors='replace').read()
+          source = source.lower()
+          old_lits = {s for t in old.values() for s in LIT.findall(t)}
+          def label(s):
+              return 2 < len(s) < 60 and re.search('[A-Za-z]{3}', s) and (' ' in s or s.isupper())
+          print('===PACKAGES===')
+          print(sorted({k.rsplit('/', 1)[0] for k in new}))
+          print('===ADDED_CLASSES===')
+          for k in sorted(set(new) - set(old)):
+              print(k, len(new[k]))
+          print('===REMOVED_CLASSES===')
+          for k in sorted(set(old) - set(new)):
+              print(k)
+          print('===MENU_CLASSES===')
+          menu = [k for k, t in new.items() if 'BhaiMenuService' in t or 'BhaiMenuService' in k]
+          for k in sorted(menu):
+              print(k, len(new[k]))
+          print('===NEW_LABELS_VS_30===')
+          for k in sorted(new):
+              add = sorted({s for s in LIT.findall(new[k]) if label(s) and s not in old_lits})
+              if add:
+                  print(k, '|', ' ; '.join(add))
+          print('===MENU_LABELS_NOT_IN_SOURCE===')
+          for k in sorted(menu):
+              miss = sorted({s for s in LIT.findall(new[k]) if label(s) and s.lower() not in source})
+              if miss:
+                  print(k, '|', ' ; '.join(miss))
+          print('===BINARIES===')
+          def hashes(apk):
+              with zipfile.ZipFile(apk) as z:
+                  return {n: hashlib.sha256(z.read(n)).hexdigest()[:16] for n in z.namelist()
+                          if n.startswith(('lib/', 'assets/engine/', 'assets/touch/'))}
+          a, b = hashes('NSlauncherV3.1.apk'), hashes('launcher.V3.0.apk')
+          for n in sorted(set(a) | set(b)):
+              if a.get(n) != b.get(n):
+                  print(n, 'v31=%s v30=%s' % (a.get(n), b.get(n)))
+          print('===END===')
+          EOF
+          python3 survey.py | tee survey.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v31-jadx
+          path: |
+            out31/sources/com/thegwchr
+            out31/sources/com/openiv
+            survey.txt
+          retention-days: 30
