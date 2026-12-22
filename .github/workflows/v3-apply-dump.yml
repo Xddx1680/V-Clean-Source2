@@ -1,0 +1,34 @@
+name: V3.0 apply dump (car list sync and pack reason callers)
+
+# Read-only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Dump
+        run: |
+          set -uo pipefail
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
+          curl -sSLf -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
+          unzip -q jadx.zip -d jadx
+          jadx/bin/jadx -r --show-bad-code --no-debug-info -d out launcher.V3.0.apk > jadx.log 2>&1 || true
+          cd out/sources/com/thegwchr/fuzzy
+          echo '===SYNC==='
+          awk '/static void sync\(.*List</{p=1} /private static void walk\(/{p=0} p' CleanAddonCars.java
+          echo '===CALLERS==='
+          grep -rnE 'CleanPackState\.(because|tag|titled|untagged|reason)|CleanAddonCars\.sync' . | grep -v '^./CleanPackState.java'
+          echo '===END==='
