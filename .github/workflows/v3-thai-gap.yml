@@ -55,6 +55,15 @@ jobs:
                   for c in consts(z.read(n)):
                       if c.strip() in want and c!=c.strip(): ex.add(c)
           for c in sorted(ex): print('EXACT',json.dumps(c))
+          tails=('yang tidak bisa dibuka','Kosongkan ruang','Dukungannya menyusul','arsip asli game','di dalam arsip game: belum','): belum didukung',') tanpa tujuan','tidak ada yang diganti',' untuknya','tidak bisa diubah untuk Android')
+          prev=0
+          for n,l in enumerate(lines):
+              if 'CleanLanguage.text:' not in l: continue
+              last=[w.split('// String',1)[1][1:] for w in lines[max(0,n-12):n] if '// String' in w]
+              if last and any(t in last[-1] for t in tails):
+                  start=max(prev,n-70)
+                  print('DYN',json.dumps([w.split('// String',1)[1][1:] for w in lines[start:n] if '// String' in w]))
+              prev=n
           PY
           echo '===GAP==='
           python3 gap.py
