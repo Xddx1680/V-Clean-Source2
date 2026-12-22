@@ -1,0 +1,23 @@
+name: Delete CI build releases of the source repository
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+      REPO: tanakorn1680/V-Clean-Source
+    steps:
+      - name: Delete ci-build-* releases and their tags
+        run: |
+          set -euo pipefail
+          tags=$(gh release list --repo "$REPO" --limit 1000 --json tagName --jq '.[].tagName | select(startswith("ci-build-"))')
+          count=0
+          for tag in $tags; do
+            gh release delete "$tag" --repo "$REPO" --cleanup-tag --yes
+            count=$((count+1))
+          done
+          echo "deleted: $count"
+          echo "remaining:"
+          gh release list --repo "$REPO" --limit 100
