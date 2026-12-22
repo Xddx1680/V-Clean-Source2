@@ -89,6 +89,7 @@ jobs:
 
       - name: Compile every variant, push the best one
         run: |
+          set +e
           set -uo pipefail
           cp src/app/build.gradle.kts gradle.bak
           printf '\ntasks.withType<JavaCompile>().configureEach { options.compilerArgs.addAll(listOf("-Xmaxerrs", "3000")) }\n' >> src/app/build.gradle.kts
