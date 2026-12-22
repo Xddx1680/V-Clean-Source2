@@ -30,10 +30,16 @@ jobs:
           set -euo pipefail
           gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
           sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
-          curl -sSL -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
-          unzip -q jadx.zip -d jadx
-          jadx/bin/jadx --no-res --show-bad-code -d out launcher.V3.0.apk || true
-          ls out/sources/com/thegwchr/fuzzy | head -400
+          for v in 1.5.1 1.5.3; do
+            curl -sSLf -o jadx-$v.zip https://github.com/skylot/jadx/releases/download/v$v/jadx-$v.zip && unzip -q jadx-$v.zip -d jadx-$v || echo "no jadx $v"
+          done
+          run() { name=$1; ver=$2; shift 2; [ -x jadx-$ver/bin/jadx ] || return 0; jadx-$ver/bin/jadx --no-res --show-bad-code "$@" -d out-$name launcher.V3.0.apk > log-$name.txt 2>&1 || true; }
+          run a 1.5.1 --no-finally
+          run b 1.5.1 --no-finally --no-inline-methods --no-inline-anonymous
+          run c 1.5.3
+          run d 1.5.3 --no-finally
+          run e 1.5.3 --no-finally --no-inline-methods --no-inline-anonymous
+          ls -d out-*
 
       - name: Copy the mod system classes
         run: |
@@ -45,8 +51,10 @@ jobs:
                    'CleanRpfRead','CleanRpfWriter']
           dst = 'src/app/src/main/java/com/thegwchr/fuzzy/v3'
           os.makedirs(dst, exist_ok=True)
+          import sys
+          out = sys.argv[1]
           for n in names:
-              text = open(f'out/sources/com/thegwchr/fuzzy/{n}.java', encoding='utf-8').read()
+              text = open(f'{out}/sources/com/thegwchr/fuzzy/{n}.java', encoding='utf-8').read()
               text = re.sub(r'^package com\.thegwchr\.fuzzy;', 'package com.thegwchr.fuzzy.v3;', text, flags=re.M)
               text = re.sub(r'com\.thegwchr\.fuzzy\.(?=[A-Z])', 'com.thegwchr.fuzzy.v3.', text)
               head = '// Recovered (decompiled with JADX) from launcher.V3.0.apk. Not hand-reconstructed source.\n'
@@ -65,19 +73,6 @@ jobs:
               '    }\n'
               '}\n')
           EOF
-          python3 copy.py
-
-      - name: Push branch v3-mods
-        working-directory: src
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b v3-mods
-          git add app/src/main/java/com/thegwchr/fuzzy/v3
-          git commit -m "V3.0: import the decompiled mod system classes (not compiled yet)"
-          git push -f origin v3-mods
-          echo "PUSHED $(git rev-parse HEAD)"
 
       - uses: android-actions/setup-android@v3
         with:
@@ -92,8 +87,33 @@ jobs:
           gradle-version: "9.8.1"
           build-root-directory: src
 
-      - name: Compile and list the errors
-        working-directory: src
+      - name: Compile every variant, push the best one
         run: |
-          printf '\ntasks.withType<JavaCompile>().configureEach { options.compilerArgs.addAll(listOf("-Xmaxerrs", "3000")) }\n' >> app/build.gradle.kts
-          gradle :app:compileDebugJavaWithJavac --no-daemon
+          set -uo pipefail
+          cp src/app/build.gradle.kts gradle.bak
+          printf '\ntasks.withType<JavaCompile>().configureEach { options.compilerArgs.addAll(listOf("-Xmaxerrs", "3000")) }\n' >> src/app/build.gradle.kts
+          best=''; bestn=999999
+          for v in out-*; do
+            rm -rf src/app/src/main/java/com/thegwchr/fuzzy/v3
+            python3 copy.py $v > copy-$v.txt 2>&1 || { echo "VARIANT $v copy failed"; tail -3 copy-$v.txt; continue; }
+            (cd src && gradle :app:compileDebugJavaWithJavac > ../build-$v.txt 2>&1)
+            n=$(grep -cE '^/.*\.java:[0-9]+: error:' build-$v.txt)
+            ok=$(grep -c 'BUILD SUCCESSFUL' build-$v.txt)
+            [ "$n" = 0 ] && [ "$ok" = 0 ] && n=999998
+            echo "VARIANT $v errors=$n bad=$(grep -c BADCODE copy-$v.txt)"
+            if [ $n -lt $bestn ]; then best=$v; bestn=$n; fi
+          done
+          echo "BEST $best errors=$bestn"
+          rm -rf src/app/src/main/java/com/thegwchr/fuzzy/v3
+          python3 copy.py $best
+          cp gradle.bak src/app/build.gradle.kts
+          cd src
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b v3-mods
+          git add app/src/main/java/com/thegwchr/fuzzy/v3
+          git commit -m "V3.0: import the decompiled mod system classes (not compiled yet)"
+          git push -f origin v3-mods
+          echo "PUSHED $(git rev-parse HEAD)"
+          echo '=== ERRORS OF THE BEST VARIANT ==='
+          sed -n '/^\/.*\.java:[0-9]*: error:/,+4p' ../build-$best.txt | sed 's#/home/runner/work/.*/com/thegwchr/fuzzy/##' | head -700
