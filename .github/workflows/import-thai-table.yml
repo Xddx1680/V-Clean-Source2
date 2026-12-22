@@ -1,0 +1,160 @@
+name: Generate Thai table into tanakorn1680/V-Clean-Source
+
+# Reads CleanThai (OWN, LAUNCHER) and Tr (English column) from the reference Smali and writes
+# app/src/main/assets/language/th.json. Nothing is typed by hand.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  thai-table:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout destination
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+          sparse-checkout: app/src/main/assets
+
+      - name: Checkout reference
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-clean
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: reference
+          sparse-checkout: |
+            work/launcher/smali/com/thegwchr/fuzzy
+            work/launcher/smali_classes2/com/thegwchr/fuzzy
+            work/launcher/smali_classes5/com/thegwchr/fuzzy
+
+      - name: Generate
+        run: |
+          cat > gen.py <<'PY'
+          import glob, json, os, re, sys
+
+          def unescape(s):
+              def sub(m):
+                  e = m.group(1)
+                  if e[0] == 'u':
+                      return chr(int(e[1:], 16))
+                  return {'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 'f': '\f'}.get(e, e)
+              s = re.sub(r'\\(u[0-9a-fA-F]{4}|.)', sub, s)
+              return s.encode('utf-16', 'surrogatepass').decode('utf-16')
+
+          def regs(text):
+              text = text.strip()
+              if '..' in text:
+                  a, b = [int(x.strip()[1:]) for x in text.split('..')]
+                  return ['v%d' % i for i in range(a, b + 1)]
+              return [x.strip() for x in text.split(',') if x.strip()]
+
+          def statics(name):
+              found = glob.glob('reference/work/launcher/smali*/com/thegwchr/fuzzy/' + name + '.smali')
+              if len(found) != 1:
+                  sys.exit('%s: %d files' % (name, len(found)))
+              lines = open(found[0], encoding='utf-8').read().split('\n')
+              start = next(i for i, l in enumerate(lines) if l.startswith('.method static constructor <clinit>'))
+              reg, out, result = {}, {}, None
+              for raw in lines[start + 1:]:
+                  l = raw.strip()
+                  if l == '.end method':
+                      break
+                  if not l or l[0] in '.#:':
+                      continue
+                  op, _, rest = l.partition(' ')
+                  if op in ('const-string', 'const-string/jumbo'):
+                      m = re.match(r'(\w+), "(.*)"$', rest)
+                      reg[m.group(1)] = unescape(m.group(2))
+                  elif op.startswith('const'):
+                      d, v = [x.strip() for x in rest.split(',', 1)]
+                      try:
+                          reg[d] = int(v.split()[0].rstrip('L'), 16)
+                      except ValueError:
+                          reg[d] = None
+                  elif op == 'new-array':
+                      d, n, _t = [x.strip() for x in rest.split(',')]
+                      reg[d] = [None] * reg[n]
+                  elif op.startswith('filled-new-array'):
+                      m = re.match(r'\{(.*)\}', rest)
+                      result = [reg[r] for r in regs(m.group(1))]
+                  elif op.startswith('move-result'):
+                      reg[rest.strip()] = result
+                      result = None
+                  elif op.startswith('move-object') or op in ('move', 'move/from16'):
+                      d, s = [x.strip() for x in rest.split(',')]
+                      reg[d] = reg.get(s)
+                  elif op == 'aput-object':
+                      s, a, i = [x.strip() for x in rest.split(',')]
+                      reg[a][reg[i]] = reg[s]
+                  elif op == 'sput-object':
+                      s, f = [x.strip() for x in rest.split(',', 1)]
+                      out[f.split('->')[1].split(':')[0]] = reg.get(s)
+                  elif op == 'sget-object':
+                      d, f = [x.strip() for x in rest.split(',', 1)]
+                      cls, field = f.split('->')
+                      reg[d] = out.get(field.split(':')[0]) if cls.endswith('/' + name + ';') else None
+                  elif op.startswith('invoke'):
+                      result = None
+                  elif op.startswith(('return', 'sput', 'goto')):
+                      pass
+                  else:
+                      first = rest.split(',')[0].strip()
+                      if re.match(r'v\d+$', first):
+                          reg[first] = None
+              return out
+
+          thai = statics('CleanThai')
+          tr = statics('Tr')
+          english = {}
+          for name, value in tr.items():
+              if not isinstance(value, list) or not value:
+                  continue
+              if isinstance(value[0], str):
+                  english[name] = value[0]
+              elif isinstance(value[0], list):
+                  for i, row in enumerate(value):
+                      if row and isinstance(row[0], str):
+                          english['%s.%d' % (name, i)] = row[0]
+          pairs, keys, conflicts, unknown = {}, {}, [], []
+          for en, th in thai['OWN']:
+              pairs.setdefault(en, th)
+          for key, th in thai['LAUNCHER']:
+              en = english.get(key)
+              if en is None:
+                  unknown.append(key)
+                  continue
+              keys[key] = [en, th]
+              if pairs.setdefault(en, th) != th:
+                  conflicts.append(key)
+          print('OWN', len(thai['OWN']), 'LAUNCHER', len(thai['LAUNCHER']), 'keys', len(keys), 'pairs', len(pairs))
+          print('keys without English:', unknown)
+          print('same English, other Thai:', conflicts)
+          if len(pairs) < 100:
+              sys.exit('too few pairs')
+          os.makedirs('dest/app/src/main/assets/language', exist_ok=True)
+          with open('dest/app/src/main/assets/language/th.json', 'w', encoding='utf-8') as f:
+              json.dump({'pairs': pairs, 'keys': keys}, f, ensure_ascii=False, indent=1, sort_keys=True)
+              f.write('\n')
+          PY
+          python3 gen.py
+
+      - name: Commit and push
+        working-directory: dest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/language/th.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Assets: Thai table generated from the reference CleanThai and Tr"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
