@@ -1,0 +1,140 @@
+name: V3.0 mod system jar (branch v3-jar)
+
+# Relocates the mod system classes of launcher.V3.0.apk (dex2jar output) into com.thegwchr.fuzzy.v3.
+# Compatibility shim, not reconstructed source.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  jar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Convert and relocate
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
+          curl -sSLf -o d2j.zip https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip
+          unzip -q d2j.zip
+          d=$(dirname "$(find . -name d2j-dex2jar.sh | head -n1)")
+          chmod +x $d/*.sh
+          $d/d2j-dex2jar.sh launcher.V3.0.apk -o v3.jar > d2j.log 2>&1
+          for a in asm asm-commons asm-tree; do
+            curl -sSLf -o $a.jar https://repo1.maven.org/maven2/org/ow2/asm/$a/9.7.1/$a-9.7.1.jar
+          done
+          cat > closure.py <<'EOF'
+          import re, subprocess, zipfile
+          names = [n[:-6] for n in zipfile.ZipFile('v3.jar').namelist() if n.startswith('com/thegwchr/') and n.endswith('.class')]
+          v3 = {}
+          for i in range(0, len(names), 40):
+              t = subprocess.run(['javap', '-v', '-p', '-constants', '-cp', 'v3.jar'] + names[i:i+40], capture_output=True, text=True, errors='replace').stdout
+              p = re.split(r'(?m)^Classfile .*!/(.*)\.class$', t)
+              for k in range(1, len(p), 2):
+                  v3[p[k]] = p[k+1]
+          seeds = 'CleanArchive CleanDlcList CleanGameText CleanImportLog CleanImportPlan CleanModFiles CleanOiv CleanPcArchive CleanRpfIndex CleanRpfJobs CleanRpfOrder CleanRpfPatch CleanRpfRead CleanRpfWriter'.split()
+          clo = [c for c in v3 if c.split('$')[0].split('/')[-1] in seeds]
+          todo = list(clo)
+          while todo:
+              c = todo.pop()
+              for r in set(re.findall(r'com/thegwchr/[\w/$]+', v3[c])):
+                  if r in v3 and r not in clo and r.split('$')[0] != 'com/thegwchr/fuzzy/CleanLanguage':
+                      clo.append(r); todo.append(r)
+          assert all(c.startswith('com/thegwchr/fuzzy/') for c in clo), clo
+          open('closure.txt', 'w').write('\n'.join(sorted(clo)) + '\n')
+          print('CLOSURE', len(clo))
+          EOF
+          python3 closure.py
+          cat > Relocate.java <<'EOF'
+          import java.nio.file.*;
+          import java.util.*;
+          import java.util.zip.*;
+          import org.objectweb.asm.*;
+          import org.objectweb.asm.commons.*;
+
+          public class Relocate {
+              static final String F = "com/thegwchr/fuzzy/";
+
+              public static void main(String[] a) throws Exception {
+                  Set<String> keep = new TreeSet<>(Files.readAllLines(Paths.get("closure.txt")));
+                  Remapper r = new Remapper() {
+                      @Override
+                      public String map(String n) {
+                          if (keep.contains(n) || n.equals(F + "CleanLanguage")) return F + "v3/" + n.substring(F.length());
+                          return n;
+                      }
+                  };
+                  try (ZipFile in = new ZipFile("v3.jar");
+                       ZipOutputStream out = new ZipOutputStream(Files.newOutputStream(Paths.get("v3-mods.jar")))) {
+                      for (String n : keep) {
+                          ClassWriter w = new ClassWriter(0);
+                          new ClassReader(in.getInputStream(in.getEntry(n + ".class")).readAllBytes()).accept(new ClassRemapper(w, r), 0);
+                          ZipEntry e = new ZipEntry(r.map(n) + ".class");
+                          e.setTime(0);
+                          out.putNextEntry(e);
+                          out.write(w.toByteArray());
+                          out.closeEntry();
+                      }
+                  }
+              }
+          }
+          EOF
+          java -cp asm.jar:asm-commons.jar:asm-tree.jar Relocate.java
+          ls -l v3-mods.jar
+          echo '=== DEPENDENCIES OUTSIDE ANDROID / JAVA ==='
+          jdeps -verbose:class v3-mods.jar | awk '$2=="->"{print $3}' | grep -vE '^(java\.|javax\.|android\.|org\.json|com\.thegwchr\.fuzzy\.v3\.)' | sort -u || true
+          echo '=== UNTRANSLATED METHODS ==='
+          unzip -Z1 v3-mods.jar | sed 's/\.class$//' | xargs javap -c -p -cp v3-mods.jar | grep -cE 'd2j fail|fail translate' || true
+
+      - name: Push branch v3-jar
+        run: |
+          set -euo pipefail
+          mkdir -p src/app/libs src/app/src/main/java/com/thegwchr/fuzzy/v3
+          cp v3-mods.jar src/app/libs/v3-mods.jar
+          (cd src/app/libs && sha256sum v3-mods.jar > v3-mods.jar.sha256)
+          cat > src/app/src/main/java/com/thegwchr/fuzzy/v3/CleanLanguage.java <<'EOF'
+          package com.thegwchr.fuzzy.v3;
+
+          import android.content.Context;
+
+          /**
+           * The only calls app/libs/v3-mods.jar makes into the source. The jar is the original mod system bytecode of
+           * launcher.V3.0.apk relocated into this package: a compatibility shim, not reconstructed source.
+           */
+          final class CleanLanguage {
+              static String saved(Context context) {
+                  return com.thegwchr.fuzzy.language.CleanLanguage.INSTANCE.saved(context);
+              }
+
+              static String text(String english, String indonesian) {
+                  return com.thegwchr.fuzzy.language.CleanLanguage.INSTANCE.text(english, indonesian);
+              }
+          }
+          EOF
+          cd src
+          sed -i 's|^\(\s*\)implementation("com.github.junrar:junrar:7.5.5")|&\n\n\1// Original V3.0 mod system bytecode (compatibility shim, Source2 workflow v3-jar.yml)\n\1implementation(files("libs/v3-mods.jar"))|' app/build.gradle.kts
+          grep -n 'v3-mods' app/build.gradle.kts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b v3-jar
+          git add -f app/libs app/src/main/java/com/thegwchr/fuzzy/v3 app/build.gradle.kts
+          git commit -m "V3.0: mod system as a relocated jar (compatibility shim, not wired yet)"
+          git push -f origin v3-jar
+          echo "PUSHED $(git rev-parse HEAD)"
