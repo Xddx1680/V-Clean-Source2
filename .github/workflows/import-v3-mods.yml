@@ -1,0 +1,99 @@
+name: Import V3.0 mod system (branch v3-mods) and compile
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import-v3-mods:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Decompile launcher.V3.0.apk
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
+          curl -sSL -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
+          unzip -q jadx.zip -d jadx
+          jadx/bin/jadx --no-res --show-bad-code -d out launcher.V3.0.apk || true
+          ls out/sources/com/thegwchr/fuzzy | head -400
+
+      - name: Copy the mod system classes
+        run: |
+          set -euo pipefail
+          cat > copy.py <<'EOF'
+          import os, re
+          names = ['CleanArchive','CleanDlcList','CleanGameText','CleanImportLog','CleanImportPlan','CleanModFiles',
+                   'CleanOiv','CleanPcArchive','CleanRpfIndex','CleanRpfJobs','CleanRpfOrder','CleanRpfPatch',
+                   'CleanRpfRead','CleanRpfWriter']
+          dst = 'src/app/src/main/java/com/thegwchr/fuzzy/v3'
+          os.makedirs(dst, exist_ok=True)
+          for n in names:
+              text = open(f'out/sources/com/thegwchr/fuzzy/{n}.java', encoding='utf-8').read()
+              text = re.sub(r'^package com\.thegwchr\.fuzzy;', 'package com.thegwchr.fuzzy.v3;', text, flags=re.M)
+              text = re.sub(r'com\.thegwchr\.fuzzy\.(?=[A-Z])', 'com.thegwchr.fuzzy.v3.', text)
+              head = '// Recovered (decompiled with JADX) from launcher.V3.0.apk. Not hand-reconstructed source.\n'
+              open(f'{dst}/{n}.java', 'w', encoding='utf-8').write(head + text)
+              print('COPIED', n, len(text))
+              lines = text.split('\n')
+              for i, line in enumerate(lines):
+                  if re.search(r'Code restructure failed|Method not decompiled|JADX ERROR', line):
+                      print('BADCODE', n, i + 2, line.strip()[:200])
+          open(f'{dst}/CleanLanguage.java', 'w').write(
+              'package com.thegwchr.fuzzy.v3;\n\n'
+              '/** Forwards the texts of the recovered classes to the source language table. */\n'
+              'final class CleanLanguage {\n'
+              '    static String text(String english, String indonesian) {\n'
+              '        return com.thegwchr.fuzzy.language.CleanLanguage.INSTANCE.text(english, indonesian);\n'
+              '    }\n'
+              '}\n')
+          EOF
+          python3 copy.py
+
+      - name: Push branch v3-mods
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b v3-mods
+          git add app/src/main/java/com/thegwchr/fuzzy/v3
+          git commit -m "V3.0: import the decompiled mod system classes (not compiled yet)"
+          git push -f origin v3-mods
+          echo "PUSHED $(git rev-parse HEAD)"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.8.1"
+          build-root-directory: src
+
+      - name: Compile and list the errors
+        working-directory: src
+        run: |
+          printf '\ntasks.withType<JavaCompile>().configureEach { options.compilerArgs.addAll(listOf("-Xmaxerrs", "3000")) }\n' >> app/build.gradle.kts
+          gradle :app:compileDebugJavaWithJavac --no-daemon
