@@ -54,7 +54,7 @@ jobs:
           todo = list(clo)
           while todo:
               c = todo.pop()
-              for r in set(re.findall(r'com/thegwchr/[\w/$]+', v3[c])):
+              for r in set(re.findall(r'com/thegwchr/[\w/$\-]+', v3[c])):
                   if r in v3 and r not in clo and r.split('$')[0] != 'com/thegwchr/fuzzy/CleanLanguage':
                       clo.append(r); todo.append(r)
           assert all(c.startswith('com/thegwchr/fuzzy/') for c in clo), clo
