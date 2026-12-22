@@ -26,7 +26,7 @@ jobs:
           java-version: "17"
       - name: Dump
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           jar=src/app/libs/v3-mods.jar
           echo '===LIST==='
           unzip -Z1 $jar | sed 's|com/thegwchr/fuzzy/v3/||; s|\.class$||' | grep -v '\$' | tr '\n' ' '
