@@ -1,0 +1,49 @@
+name: V3.0 wiring dump (jar signatures and call sites)
+
+# Read-only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Dump
+        run: |
+          set -uo pipefail
+          jar=src/app/libs/v3-mods.jar
+          echo '===API==='
+          for c in $(unzip -Z1 $jar | grep '\.class$' | sed 's/\.class$//' | grep -E '/(CleanArchive|CleanDlcList|CleanGameText|CleanImportLog|CleanImportPlan|CleanModFiles|CleanOiv)(\$[A-Za-z]+)?$'); do
+            javap -p -cp $jar "$c" | grep -vE '^Compiled|private |lambda\$|^}'
+          done
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
+          curl -sSLf -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
+          unzip -q jadx.zip -d jadx
+          jadx/bin/jadx -r -d out launcher.V3.0.apk > jadx.log 2>&1 || true
+          d=out/sources/com/thegwchr/fuzzy
+          for f in CleanModList CleanMods CleanImportUi; do
+            echo "===FILE $f==="
+            grep -vE '^import |^$' $d/$f.java
+          done
+          for f in CleanPools CleanMigrate CleanCrashWhy CleanPackSwitch; do
+            echo "===FILE $f==="
+            grep -nE 'CleanModFiles|CleanDlcList|CleanRpf|CleanGameText|CleanArchive|CleanImport|CleanOiv' $d/$f.java || true
+          done
+          echo '===END==='
