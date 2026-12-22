@@ -1,0 +1,114 @@
+name: V3.0 sweep (class diff, mod system closure, wiring points)
+
+# Read-only. Converts launcher.V3.0.apk and the V2.6 reference APK to class files with dex2jar and prints what V3.0 adds.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download APKs and dex2jar
+        run: |
+          set -euo pipefail
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
+          id=$(gh api repos/tanakorn1680/V-clean/releases --paginate --jq '.[] | select(.name | startswith("Custom server build")) | .assets[] | select(.name=="launcher-aligned-debugSigned.apk") | .id' | head -n1)
+          gh api -H "Accept: application/octet-stream" "repos/tanakorn1680/V-clean/releases/assets/$id" > ref.apk
+          curl -sSLf -o d2j.zip https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip
+          unzip -q d2j.zip
+          d=$(dirname "$(find . -name d2j-dex2jar.sh | head -n1)")
+          chmod +x $d/*.sh
+          $d/d2j-dex2jar.sh launcher.V3.0.apk -o v3.jar > d2j3.log 2>&1
+          $d/d2j-dex2jar.sh ref.apk -o v26.jar > d2j26.log 2>&1
+          ls -l v3.jar v26.jar
+          grep -ciE 'exception|error' d2j3.log || true
+
+      - name: Sweep
+        run: |
+          cat > sweep.py <<'EOF'
+          import re, subprocess, zipfile, collections
+          P = 'com/thegwchr/'
+          def load(jar):
+              names = [n[:-6] for n in zipfile.ZipFile(jar).namelist() if n.startswith(P) and n.endswith('.class')]
+              out = {}
+              for i in range(0, len(names), 40):
+                  txt = subprocess.run(['javap', '-v', '-p', '-constants', '-cp', jar] + names[i:i+40], capture_output=True, text=True, errors='replace').stdout
+                  parts = re.split(r'(?m)^Classfile .*!/(.*)\.class$', txt)
+                  for k in range(1, len(parts), 2):
+                      out[parts[k]] = parts[k+1]
+              return out
+          def methods(body):
+              res = []
+              for m in re.finditer(r'(?m)^  (\S.*\(.*\)[^;]*|static \{\});$', body):
+                  head = m.group(1)
+                  res.append((m.start(), 'clinit' if head.startswith('static {') else head.split('(')[0].split()[-1].split('.')[-1]))
+              return res
+          def strings(body):
+              return set(re.findall(r'// String (.*)', body))
+          def short(c):
+              return c.replace('com/thegwchr/fuzzy/', '').replace('com/thegwchr/', '')
+          v3, v2 = load('v3.jar'), load('v26.jar')
+          print('CLASSES v3=%d v26=%d' % (len(v3), len(v2)))
+          skip = lambda c: '$' in c or c.split('/')[-1] in ('R', 'BuildConfig')
+          print('===ADDED_CLASSES===')
+          for c in sorted(v3):
+              if c not in v2 and not skip(c):
+                  print(short(c), ' '.join(sorted({n for _, n in methods(v3[c]) if not n.startswith('lambda') and not n.startswith('-$$')}))[:600])
+          print('===ADDED_METHODS===')
+          for c in sorted(v3):
+              if c in v2 and not skip(c):
+                  a = {n for _, n in methods(v3[c])} - {n for _, n in methods(v2[c])}
+                  a = sorted(n for n in a if not n.startswith('lambda') and not n.startswith('-$$') and not n.startswith('access$'))
+                  if a: print(short(c), ' '.join(a)[:600])
+          print('===NEW_LABELS===')
+          old = set()
+          for b in v2.values(): old |= strings(b)
+          for c in sorted(v3):
+              new = strings(v3[c]) - old
+              lab = sorted(s for s in new if re.fullmatch(r'[A-Z0-9][A-Z0-9 :&/\-\.\(\)\?]{3,40}', s) and re.search('[A-Z]{3}', s))
+              key = sorted(s for s in new if re.fullmatch(r'[a-z]+(_[a-z0-9]+)+', s))
+              if lab or key: print(short(c), '|', ' ; '.join(lab)[:500], '| keys:', ' '.join(key)[:250])
+          seeds = ['CleanArchive','CleanDlcList','CleanGameText','CleanImportLog','CleanImportPlan','CleanModFiles','CleanOiv','CleanPcArchive','CleanRpfIndex','CleanRpfJobs','CleanRpfOrder','CleanRpfPatch','CleanRpfRead','CleanRpfWriter']
+          stop = {'com/thegwchr/fuzzy/CleanLanguage'}
+          clo = {c: 'seed' for c in v3 if c.split('$')[0].split('/')[-1] in seeds}
+          todo = list(clo)
+          while todo:
+              c = todo.pop()
+              for r in set(re.findall(r'com/thegwchr/[\w/$]+', v3[c])):
+                  if r in v3 and r not in clo and r.split('$')[0] not in stop:
+                      clo[r] = c; todo.append(r)
+          print('===CLOSURE=== %d classes' % len(clo))
+          extra = sorted((short(c), short(p)) for c, p in clo.items() if p != 'seed' and c.split('$')[0].split('/')[-1] not in seeds)
+          for c, p in extra: print(c, '<-', p)
+          ref = re.compile(r'// (?:Method|InterfaceMethod|Field) (com/thegwchr/[\w/$]+)\."?([\w$<>]+)"?:(\S+)')
+          print('===STOP_REFS===')
+          s = set()
+          for c in clo:
+              for o, n, d in ref.findall(v3[c]):
+                  if o.split('$')[0] in stop: s.add((short(o), n, d))
+          for x in sorted(s): print(*x)
+          print('===WIRING===')
+          w = set()
+          for c, b in v3.items():
+              if c in clo: continue
+              ms = methods(b)
+              for m in ref.finditer(b):
+                  if m.group(1) in clo:
+                      cur = [n for p, n in ms if p < m.start()]
+                      w.add((short(c), cur[-1] if cur else '?', short(m.group(1)), m.group(2), m.group(3).replace('com/thegwchr/fuzzy/', '').replace('Ljava/lang/', '').replace('Ljava/io/', '').replace('Landroid/content/', '')))
+          for x in sorted(w): print('%s.%s -> %s.%s %s' % x)
+          print('===END===')
+          EOF
+          python3 sweep.py
