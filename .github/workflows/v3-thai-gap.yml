@@ -1,0 +1,74 @@
+name: V3.0 Thai gap (texts without a Thai entry)
+
+# Read-only.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: List the gaps
+        run: |
+          cat > gap.py <<'PY'
+          import json,glob,re,subprocess,zipfile
+          base='src/app/src/main/'
+          have=set()
+          for f in ('th.json','th_extra.json'):
+              have|=set(json.load(open(base+'assets/language/'+f,encoding='utf-8')).get('pairs',{}))
+          up={k.upper() for k in have}
+          def missing(s): return s.strip() and s not in have and s.upper() not in up
+          def unesc(s): return json.loads('"'+s.replace("\\'","'").replace('\\$','$')+'"')
+          out={}
+          for f in glob.glob(base+'**/*.kt',recursive=True):
+              src=open(f,encoding='utf-8').read()
+              for m in re.finditer(r'(?<![\w.])(?:t|CleanLanguage\.text)\(',src):
+                  i=m.end(); depth=0
+                  while i<len(src):
+                      c=src[i]
+                      if c=='"':
+                          j=i+1
+                          while src[j]!='"': j+=2 if src[j]=='\\' else 1
+                          try: s=unesc(src[i+1:j])
+                          except Exception: s=None
+                          if s and missing(s): out.setdefault(s,f.split('/')[-1])
+                          i=j+1; continue
+                      if c=='(': depth+=1
+                      elif c==')':
+                          if depth==0: break
+                          depth-=1
+                      elif c==',' and depth==0: break
+                      i+=1
+          for s,f in sorted(out.items()): print('APP',f,json.dumps(s))
+          jar='src/app/libs/v3-mods.jar'
+          names=[n[:-6] for n in zipfile.ZipFile(jar).namelist() if n.endswith('.class')]
+          txt=subprocess.run(['javap','-c','-p','-constants','-cp',jar]+names,capture_output=True,text=True,check=True).stdout
+          lines=txt.splitlines(); seen=set()
+          for n,l in enumerate(lines):
+              if 'CleanLanguage.text:' not in l: continue
+              window=lines[max(0,n-12):n]
+              strs=[w.split('// String',1)[1][1:] for w in window if '// String' in w]
+              row=tuple(strs[-4:])
+              if row in seen: continue
+              seen.add(row)
+              en=strs[-2] if len(strs)>1 else ''
+              if len(strs)<2 or missing(en.replace('\\n','\n').replace("\\'","'").replace('\\"','"')):
+                  print('JAR',json.dumps(row))
+          PY
+          echo '===GAP==='
+          python3 gap.py
+          echo '===END==='
