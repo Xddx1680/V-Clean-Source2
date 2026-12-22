@@ -40,7 +40,6 @@ jobs:
           echo '===TEXTS==='
           for c in $(unzip -Z1 $jar | sed 's/\.class$//'); do javap -c -p -constants -cp $jar "$c" | awk '/ldc.*\/\/ String /{sub(/.*\/\/ String ?/,""); p2=p1; p1=$0; next} /CleanLanguage\.text:/{print "T| " p2; p1=""; p2=""}'; done | sort -u
           echo '===END==='
-          exit 0
           gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
           sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
           curl -sSLf -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
