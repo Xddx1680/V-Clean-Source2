@@ -1,0 +1,94 @@
+name: V3.0 mod system jar (relocated original bytecode)
+
+# Takes the V3.0 mod-system classes from launcher.V3.0.apk, moves them to com.thegwchr.v3 and pushes them as a jar.
+# This is a compatibility shim (original bytecode), not reconstructed source.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  jar:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools-repo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+          sparse-checkout: |
+            app/libs
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build the jar
+        run: |
+          set -euo pipefail
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          sha256sum launcher.V3.0.apk | grep '^3a2ea4fa3e94d58d'
+          curl -sSLf -o d2j.zip https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip
+          unzip -q d2j.zip
+          d=$(dirname "$(find . -name d2j-dex2jar.sh | head -n1)")
+          chmod +x $d/*.sh
+          $d/d2j-dex2jar.sh launcher.V3.0.apk -o v3.jar > d2j.log 2>&1
+          for a in asm asm-commons asm-tree; do
+            curl -sSLf -o $a.jar https://repo1.maven.org/maven2/org/ow2/asm/$a/9.7.1/$a-9.7.1.jar
+          done
+          java -cp asm.jar:asm-commons.jar:asm-tree.jar tools-repo/tools/v3/Relocate.java v3.jar v3-mods.jar | tee relocate.log
+          grep -q 'PROBLEMS 0' relocate.log
+          sha256sum v3-mods.jar
+
+      - name: Print the API
+        run: |
+          set -euo pipefail
+          echo '===API==='
+          names=$(unzip -Z1 v3-mods.jar | sed 's/\.class$//' | grep -E '/Clean(ModFiles|Archive|ImportLog|DlcList|GameText|RpfOrder|RpfPatch|ImportPlan)(\$[A-Za-z]+)?$')
+          javap -p -cp v3-mods.jar $names | grep -vE 'lambda\$|\$\$|access\$|^Compiled' 
+          echo '===END==='
+
+      - name: Decompile the V3.0 callers as wiring evidence
+        run: |
+          set -euo pipefail
+          curl -sSLf -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
+          unzip -q jadx.zip -d jadx
+          jadx/bin/jadx --no-res --no-debug-info -d out launcher.V3.0.apk > jadx.log 2>&1 || true
+          mkdir -p evidence
+          for c in CleanMods CleanModList CleanImportUi CleanPackState CleanPackLimit CleanRestart CleanCrashWhy CleanPools CleanAddonCars CleanAddonSkins; do
+            f="out/sources/com/thegwchr/fuzzy/$c.java"
+            if [ -f "$f" ]; then cp "$f" evidence/; fi
+          done
+          wc -c evidence/*
+
+      - name: Push the jar to main and the evidence to branch v3-mods
+        working-directory: dest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p app/libs
+          cp ../v3-mods.jar app/libs/v3-mods.jar
+          git add -f app/libs/v3-mods.jar
+          git commit -m "V3.0: add the mod system as relocated original bytecode (compatibility shim)"
+          git pull --rebase origin main
+          git push origin HEAD:main
+          echo "PUSHED $(git rev-parse HEAD)"
+          git fetch --depth 1 origin v3-mods
+          git sparse-checkout disable
+          git checkout -f FETCH_HEAD
+          mkdir -p reference/v3-wiring
+          cp ../evidence/*.java reference/v3-wiring/
+          git add -f reference/v3-wiring
+          git commit -m "V3.0: decompiled callers as wiring evidence"
+          git push origin HEAD:refs/heads/v3-mods
