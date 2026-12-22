@@ -1,0 +1,67 @@
+name: V3.1 trainer commands (read-only)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  commands:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+      - name: Get V3.1 and decompile the trainer in fallback mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download Input_APK -R Freed1680/APKde -p NSlauncherV3.1.apk
+          curl -sSLf -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
+          unzip -q jadx.zip -d jadx
+          jadx/bin/jadx -r -m fallback --single-class com.openiv.gtavloader.NSMenuService --single-class-output fb.java NSlauncherV3.1.apk > jadx.log 2>&1 || true
+          unzip -q NSlauncherV3.1.apk 'lib/arm64-v8a/*' 'assets/*' -d apk
+          ls -l fb.java
+      - name: Check which commands each engine knows
+        run: |
+          cat > cmds.py <<'EOF'
+          import os, re, glob
+          text = open('fb.java', errors='replace').read()
+          lits = sorted(set(re.findall(r'"([^"\\\n]{2,40})"', text)))
+          cmd = [s for s in lits if re.fullmatch(r'(NS[A-Za-z0-9_]{2,}|[a-z][A-Za-z]{0,6}[0-9]{1,3}|[a-z]{2,10}:.*|(tp|veh|weather|time|clock) .*|fcm.|nb[a-z]+|bgui)', s)]
+          def blob(paths):
+              return b''.join(open(p, 'rb').read() for p in paths if os.path.isfile(p))
+          v31 = {os.path.basename(p): open(p, 'rb').read() for p in glob.glob('apk/lib/arm64-v8a/*.so')}
+          ours_paths = [p for p in glob.glob('src/**/*', recursive=True) if p.endswith(('.so', '.bin'))]
+          ours = {os.path.basename(p): open(p, 'rb').read() for p in ours_paths}
+          kotlin = ''.join(open(p, errors='replace').read() for p in glob.glob('src/app/src/main/**/*.kt', recursive=True))
+          print('===LARGE_ASSETS===')
+          for p in glob.glob('apk/assets/**/*', recursive=True):
+              if os.path.isfile(p) and os.path.getsize(p) > 3000000:
+                  print(p, os.path.getsize(p))
+          print('===V31_LIBS===', sorted((n, len(b)) for n, b in v31.items()))
+          print('===OUR_BINARIES===', sorted((n, len(b)) for n, b in ours.items()))
+          print('===COMMANDS=== name | v31 libs | our libs/engine | in our Kotlin')
+          for s in cmd:
+              k = s.encode()
+              a = [n for n, b in v31.items() if k in b]
+              o = [n for n, b in ours.items() if k in b]
+              print('CMD', s, '|', ','.join(a) or '-', '|', ','.join(o) or '-', '|', 'yes' if '"' + s in kotlin else 'no')
+          print('===SHV_DIFF_STRINGS===')
+          def words(b):
+              return {m.decode() for m in re.findall(rb'[ -~]{3,60}', b)}
+          new = words(v31.get('libshv.so', b'')) - words(ours.get('libshv.so', b''))
+          pat = re.compile(r'^(ok|err) |^(NS|ns|nb|em|fcm|v[A-Z]|veh|weather|tp )')
+          for s in sorted(x for x in new if pat.search(x))[:250]:
+              print('SHV', s)
+          print('===END===')
+          EOF
+          python3 cmds.py | tee commands.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v31-commands
+          path: |
+            commands.txt
+            fb.java
+          retention-days: 30
