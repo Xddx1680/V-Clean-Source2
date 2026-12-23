@@ -8,28 +8,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - name: Download APK and decompile
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: app/src/main/jniLibs
+      - name: Build IDs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download Input_APK -R Freed1680/APKde -p NSlauncherV3.1.apk
-          curl -sSLf -o jadx.zip https://github.com/skylot/jadx/releases/download/v1.5.1/jadx-1.5.1.zip
-          unzip -q jadx.zip -d jadx
-          jadx/bin/jadx -r --show-bad-code --no-debug-info -d out NSlauncherV3.1.apk > jadx.log 2>&1 || true
-          unzip -q NSlauncherV3.1.apk 'lib/arm64-v8a/*' -d x
-      - name: Java
-        run: |
-          cd out/sources/com
-          cat $(find . -name 'NSRamTrial*.java')
-          echo '=== CALLERS ==='
-          grep -rn 'NSRamTrial\|nsramtrial' . | grep -v '/NSRamTrial' || true
-      - name: Native
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
-          so=x/lib/arm64-v8a/libnsramtrial.so
-          ls -l $so
-          aarch64-linux-gnu-readelf -d -Ws --wide $so
-          echo '=== STRINGS ==='
-          strings -n 5 $so | head -n 200
-          echo '=== DISASM ==='
-          aarch64-linux-gnu-objdump -d -C --no-show-raw-insn $so | head -n 1200
+          unzip -q NSlauncherV3.1.apk 'lib/arm64-v8a/libg*.so' -d x
+          for f in x/lib/arm64-v8a/libg*.so src/app/src/main/jniLibs/arm64-v8a/libg*.so; do
+            echo "BUILDID $f $(readelf -n $f 2>/dev/null | awk '/Build ID/{print $3}')"
+          done
