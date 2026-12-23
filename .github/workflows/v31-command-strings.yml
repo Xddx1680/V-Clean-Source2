@@ -30,7 +30,7 @@ jobs:
           for b in "${bins[@]}"; do
             strings -a -n 2 "$b" > s.txt
             echo "=== $b"
-            for w in heal armour giveweapons vehfix tpalias snowlight savepos 'veh NSX0' NSX0 nbs: nbclear nbgt fcmt fcm0 fcp1 vQ35 vQ36 vcz2 vcg em00 em61 halloween 'snowground' 'mon%' money neverwanted Skylift; do
+            for w in heal armour giveweapons vehfix tpalias snowlight savepos 'veh NSX0' NSX0 nbs: nbclear nbgt fcmt fcm0 fcp1 vQ35 vQ36 vcz2 vcg em00 em61 halloween 'snowground' 'mon%' money neverwanted Skylift aeon aeof radiooff 'radio off' ns_story_restart 'wanted='; do
               tag=NEW
               case "$w" in heal|armour|giveweapons|vehfix|tpalias|snowlight|savepos) tag=CONTROL;; esac
               exact=$(grep -cxF -- "$w" s.txt || true)
