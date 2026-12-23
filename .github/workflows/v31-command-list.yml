@@ -1,0 +1,33 @@
+name: Trainer library string list
+
+# Read-only. Prints the plain strings of the packaged trainer libraries, so the commands they answer
+# can be listed. C++ symbol names are left out.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: app/src/main/jniLibs
+
+      - name: List
+        run: |
+          set -euo pipefail
+          for n in shv s61; do
+            strings -a -n 2 "src/app/src/main/jniLibs/arm64-v8a/lib$n.so" | grep -Ev '^(_Z|__|GLIBC|LIBC)' | LC_ALL=C sort -u > "$n.txt"
+          done
+          echo "== only in s61"; LC_ALL=C comm -13 shv.txt s61.txt | head -n 60
+          echo "== shv words and replies"
+          grep -E '^(ok|err)( |$)|^[a-z][A-Za-z0-9_:.+-]{1,28}( |$)|^ [a-z_]+=|usage' shv.txt | head -n 900
+          echo "== done =="
