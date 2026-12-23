@@ -48,10 +48,10 @@ jobs:
           set -uo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           find src -type f \( -name '*.so' -o -path '*assets/engine/*.bin' \) -not -path '*/engine/native-reconstruction/*' | sort | while read -r b; do
-            n=$(aarch64-linux-gnu-objdump -d "$b" 2>/dev/null | grep -c '#0x4e53\b')
+            n=$(aarch64-linux-gnu-objdump -d "$b" 2>/dev/null | grep -c '#0x4e53\b' || true)
             echo "OPCODE $b hits=$n"
             if [ "$n" != 0 ]; then
-              aarch64-linux-gnu-objdump -d "$b" 2>/dev/null | grep -B6 -A6 '#0x4e53\b' | head -n 40
+              aarch64-linux-gnu-objdump -d "$b" 2>/dev/null | grep -B6 -A6 '#0x4e53\b' | head -n 40 || true
             fi
           done
           echo "== opcode done =="
