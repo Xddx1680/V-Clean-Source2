@@ -27,7 +27,7 @@ jobs:
           for n in shv s61; do
             strings -a -n 2 "src/app/src/main/jniLibs/arm64-v8a/lib$n.so" | grep -Ev '^(_Z|__|GLIBC|LIBC)' | LC_ALL=C sort -u > "$n.txt"
           done
-          echo "== only in s61"; LC_ALL=C comm -13 shv.txt s61.txt | head -n 60
+          echo "== only in s61"; LC_ALL=C comm -13 shv.txt s61.txt | sed -n '1,60p'
           echo "== shv words and replies"
-          grep -E '^(ok|err)( |$)|^[a-z][A-Za-z0-9_:.+-]{1,28}( |$)|^ [a-z_]+=|usage' shv.txt | head -n 900
+          grep -E '^(ok|err)( |$)|^[a-z][A-Za-z0-9_:.+-]{1,28}( |$)|^ [a-z_]+=|usage' shv.txt | sed -n '1,900p'
           echo "== done =="
