@@ -1,0 +1,44 @@
+name: V3.1 trainer command strings
+
+# Read-only. Searches the strings of the native binaries that V-Clean-Source packages for the trainer
+# command words of V3.1. CONTROL words are commands the current trainer already sends. A missing word
+# is NOT proof that a command is unsupported (commands can be parsed by prefix or built at run time).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  strings:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+
+      - name: Search
+        run: |
+          set -euo pipefail
+          echo "source commit: $(git -C src rev-parse HEAD)"
+          mapfile -t bins < <(find src -type f \( -name '*.so' -o -path '*assets/engine/*.bin' \) -not -path '*/engine/native-reconstruction/*' | sort)
+          echo "binaries: ${#bins[@]}"
+          for b in "${bins[@]}"; do
+            strings -a -n 2 "$b" > s.txt
+            echo "=== $b"
+            for w in heal armour giveweapons vehfix tpalias snowlight savepos 'veh NSX0' NSX0 nbs: nbclear nbgt fcmt fcm0 fcp1 vQ35 vQ36 vcz2 vcg em00 em61 halloween 'snowground' 'mon%' money neverwanted Skylift; do
+              tag=NEW
+              case "$w" in heal|armour|giveweapons|vehfix|tpalias|snowlight|savepos) tag=CONTROL;; esac
+              exact=$(grep -cxF -- "$w" s.txt || true)
+              part=$(grep -cF -- "$w" s.txt || true)
+              echo "$tag [$w] exact=$exact part=$part"
+              if [ "$part" != 0 ]; then
+                grep -F -- "$w" s.txt | cut -c1-100 | sort -u | head -n 3 | sed 's/^/      /' || true
+              fi
+            done
+          done
+          echo "== done =="
