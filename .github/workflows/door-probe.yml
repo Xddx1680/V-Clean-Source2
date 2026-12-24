@@ -19,6 +19,10 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           f=app/src/main/jniLibs/arm64-v8a/libcleanmem.so
           aarch64-linux-gnu-objdump -d --no-show-raw-insn $f > /tmp/d.txt
+          echo '=== CHAIN ==='
+          sed -n -E '/^    9bc8:/,/^    9d40:/p' /tmp/d.txt
+          echo '=== IMM 0x1d ==='
+          grep -n -E '(cmp|sub|subs)\s+w[0-9]+, (w[0-9]+, )?#0x(1a|1b|1c|1d|1e|13)\b' /tmp/d.txt || true
           echo '=== POST ==='
           sed -n '/<Java_com_thegwchr_fuzzy_CleanEntities_post@@*.*>:$/,+110p' /tmp/d.txt
           echo '=== DISPATCH CANDIDATES ==='
