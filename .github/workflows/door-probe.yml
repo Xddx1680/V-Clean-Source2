@@ -58,3 +58,6 @@ jobs:
           walk(0x17abd78,0,'SHUT')
           PY
           python3 /tmp/p.py
+          echo '=== SEGMENTS ==='
+          ls -l app/src/main/jniLibs/arm64-v8a/libgtav.so app/src/main/jniLibs/arm64-v8a/libgtavs.so
+          aarch64-linux-gnu-readelf -l --wide app/src/main/jniLibs/arm64-v8a/libgtav.so | head -30
