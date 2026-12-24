@@ -1,0 +1,178 @@
+name: V3.5 feature inventory (read only)
+
+# Reads the cleaned V3.5 workspace (artifact 17785864670 of Freed1680/APKde), diffs its Smali against
+# launcher.V3.0.apk and marks which new strings are missing from V-Clean-Source@v35-port.
+# Nothing is committed or released; the only output is the artifact v35-inventory.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: v35-port
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+          sparse-checkout: |
+            app/src
+            modules
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download inputs and decode
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api repos/Freed1680/APKde/actions/artifacts/17785864670/zip > outer.zip
+          unzip -q outer.zip -d outer
+          echo "e1a87403fed023f9e5582b3db27b6dee7f7e97b3e04f8ea58c222285df59af38  outer/CleanSourceProject-V3.5-port.zip" | sha256sum -c
+          unzip -q outer/CleanSourceProject-V3.5-port.zip -d ws
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          gh release download v2.12.1 -R iBotPeaches/Apktool -p apktool_2.12.1.jar
+          java -jar apktool_2.12.1.jar d -q -o v30 launcher.V3.0.apk
+          find ws -maxdepth 3 -type d
+
+      - name: Build inventory
+        run: |
+          cat > inv.py <<'PY'
+          import os, re, glob, json, hashlib, subprocess, collections, shutil
+          roots = glob.glob('ws/**/launcherV3.5', recursive=True)
+          assert roots, 'launcherV3.5 not found'
+          new_root, old_root, out = roots[0], 'v30', 'out'
+          os.makedirs(out, exist_ok=True)
+          LIB = re.compile(r'^(androidx/|android/|kotlin/|kotlinx/|com/google/|org/intellij/|org/jetbrains/|java/|j\$/|_COROUTINE/)')
+          def norm(t):
+              return re.sub(r'com/thegwchr/[a-z0-9_]+', 'com/thegwchr/X', t)
+          def unesc(s):
+              s = re.sub(r'\\u([0-9a-fA-F]{4})', lambda m: chr(int(m.group(1), 16)), s)
+              return s.replace("\\'", "'").replace('\\"', '"')
+          def parse(root):
+              res, dirs = {}, sorted(glob.glob(root + '/smali*'))
+              for d in dirs:
+                  for f in glob.glob(d + '/**/*.smali', recursive=True):
+                      lines = open(f, encoding='utf-8', errors='replace').read().split('\n')
+                      name = re.search(r'L([^;]+);', lines[0]).group(1)
+                      c = {'file': f, 'name': name, 'methods': {}, 'fields': [], 'strings': set(), 'refs': set()}
+                      cur = None
+                      for i, raw in enumerate(lines, 1):
+                          s = raw.strip()
+                          if s.startswith('.method '):
+                              cur = {'sig': norm(s.split()[-1]), 'start': i, 'body': [], 'strings': set(), 'native': ' native ' in s}
+                          elif s == '.end method' and cur:
+                              cur['end'] = i
+                              cur['hash'] = hashlib.sha1('\n'.join(cur['body']).encode()).hexdigest()
+                              c['methods'][cur['sig']] = cur
+                              cur = None
+                          elif s.startswith('.field '):
+                              c['fields'].append(norm(s[7:]))
+                              m = re.search(r'= "(.*)"$', s)
+                              if m: c['strings'].add(unesc(m.group(1)))
+                          elif s and not s.startswith(('.line', '.local', '#', '.param', '.end param', '.restart', '.end local', '.prologue')):
+                              m = re.match(r'const-string(?:/jumbo)? \S+, "(.*)"$', s)
+                              if m:
+                                  c['strings'].add(unesc(m.group(1)))
+                                  if cur: cur['strings'].add(unesc(m.group(1)))
+                              for t in re.findall(r'L([^;\s(\[)]+);', s): c['refs'].add(t)
+                              if cur: cur['body'].append(re.sub(r'0x7f[0-9a-f]{6}', 'RES', norm(s)))
+                      res[norm(name)] = c
+              return res, dirs
+          new, ndirs = parse(new_root)
+          old, odirs = parse(old_root)
+          app = {k: v for k, v in new.items() if not LIB.match(k)}
+          dest = []
+          for d, _, fs in os.walk('dest'):
+              for f in fs:
+                  if f.endswith(('.kt', '.java', '.xml', '.json', '.smali', '.cpp', '.h', '.properties', '.txt')):
+                      dest.append(open(os.path.join(d, f), encoding='utf-8', errors='replace').read())
+          dest = '\n'.join(dest)
+          oldstr = set().union(*[c['strings'] for c in old.values()])
+          callers = collections.defaultdict(set)
+          for k, c in app.items():
+              for r in c['refs']:
+                  if norm(r) != k: callers[norm(r)].add(k)
+          short = lambda k: k.split('/')[-1]
+          rows, classes, newstr = [], [], []
+          for k in sorted(app):
+              c, o = app[k], old.get(k)
+              added = [s for s in c['methods'] if not o or s not in o['methods']]
+              changed = [s for s in c['methods'] if o and s in o['methods'] and o['methods'][s]['hash'] != c['methods'][s]['hash']]
+              removed = [s for s in o['methods'] if s not in c['methods']] if o else []
+              st = 'NEW' if not o else ('CHANGED' if added or changed or removed or set(c['fields']) != set(o['fields']) else 'SAME')
+              base = short(k).split('$')[0]
+              indest = 'Y' if re.search(r'\b' + re.escape(base) + r'\b', dest) else 'N'
+              rel = os.path.relpath(c['file'], new_root)
+              ss = sorted(s for s in c['strings'] if s not in oldstr)
+              miss = [s for s in ss if len(s) > 2 and s not in dest]
+              classes.append('\t'.join([st, k, indest, str(len(added)), str(len(changed)), str(len(removed)), str(len(ss)), str(len(miss)), rel, ','.join(sorted(short(x) for x in callers[k]))[:300]]))
+              if st != 'SAME':
+                  for s, m in c['methods'].items():
+                      ms = 'NEW' if s in added else 'CHANGED' if s in changed else None
+                      if ms: rows.append('\t'.join([ms, k, s, rel, str(m['start']), str(m['end']), 'native' if m['native'] else '']))
+                  for s in removed: rows.append('\t'.join(['REMOVED', k, s, rel, '', '', '']))
+                  dst = os.path.join(out, 'smali', rel)
+                  os.makedirs(os.path.dirname(dst), exist_ok=True)
+                  shutil.copy(c['file'], dst)
+              if ss:
+                  newstr.append('## %s %s (dest class %s)' % (st, k, indest))
+                  newstr += [('  [missing] ' if s in miss else '  [in-dest] ') + s.replace('\n', '\\n')[:200] for s in ss]
+          def w(n, l): open(os.path.join(out, n), 'w', encoding='utf-8').write('\n'.join(l) + '\n')
+          w('classes.tsv', ['status\tclass\tname_in_dest\tm_new\tm_changed\tm_removed\tnew_strings\tmissing_in_dest\tfile\tcallers'] + classes)
+          w('methods.tsv', ['status\tclass\tmethod\tfile\tstart\tend\tflag'] + rows)
+          w('new-strings.txt', newstr)
+          w('removed-classes.txt', sorted(k for k in old if k not in new and not LIB.match(k)))
+          cnt = collections.Counter(x.split('\t')[0] for x in classes)
+          pk = collections.Counter(os.path.dirname(x) for x in app)
+          summary = ['smali dirs V3.5: %d, V3.0: %d' % (len(ndirs), len(odirs)), 'app classes: %s' % dict(cnt), '', 'packages:']
+          summary += ['  %d %s' % (n, p) for p, n in pk.most_common()]
+          summary += ['', 'NEW and CHANGED classes (status, class, name_in_dest, new, changed, removed, newstr, missing):']
+          summary += ['  ' + ' '.join(x.split('\t')[:8]) for x in classes if not x.startswith('SAME')]
+          # assets and native libs
+          def tree(root, sub):
+              r = {}
+              for d, _, fs in os.walk(os.path.join(root, sub)):
+                  for f in fs:
+                      p = os.path.join(d, f)
+                      r[os.path.relpath(p, os.path.join(root, sub))] = (os.path.getsize(p), hashlib.sha256(open(p, 'rb').read()).hexdigest(), p)
+              return r
+          for sub in ('assets', 'lib', 'res/xml'):
+              a, b = tree(new_root, sub), tree(old_root, sub)
+              summary += ['', sub + ' diff vs V3.0:']
+              for k in sorted(set(a) | set(b)):
+                  if k not in b: summary.append('  NEW %s %d' % (k, a[k][0]))
+                  elif k not in a: summary.append('  REMOVED %s' % k)
+                  elif a[k][1] != b[k][1]: summary.append('  CHANGED %s %d->%d' % (k, b[k][0], a[k][0]))
+          def syms(p):
+              t = subprocess.run(['nm', '-D', '--defined-only', p], capture_output=True, text=True).stdout
+              return {l.split()[-1] for l in t.split('\n') if ' Java_' in l or 'JNI_OnLoad' in l}
+          a, b = tree(new_root, 'lib'), tree(old_root, 'lib')
+          summary += ['', 'JNI exports added/removed:']
+          for k in sorted(a):
+              x, y = syms(a[k][2]), syms(b[k][2]) if k in b else set()
+              summary += ['  + %s %s' % (k, s) for s in sorted(x - y)] + ['  - %s %s' % (k, s) for s in sorted(y - x)]
+          w('summary.txt', summary)
+          for root, n in ((new_root, 'manifest-v35.xml'), (old_root, 'manifest-v30.xml')):
+              p = os.path.join(root, 'AndroidManifest.xml')
+              if os.path.exists(p): shutil.copy(p, os.path.join(out, n))
+          for p in glob.glob('outer/*.json'): shutil.copy(p, out)
+          print('\n'.join(summary[:400]))
+          PY
+          python3 inv.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: v35-inventory
+          path: out
+          retention-days: 30
+          if-no-files-found: error
