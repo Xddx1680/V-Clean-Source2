@@ -1,0 +1,69 @@
+name: Import V3.5 engine and libs (branch v35-engine)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import-v35:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: dest
+          sparse-checkout: |
+            app/src/main/assets
+            app/src/main/jniLibs
+
+      - name: Copy from launcherV3.5.apk
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download Input_APK -R Freed1680/APKde -p launcherV3.5.apk
+          echo "b558483310daecee033e68d5a88bceaf2da279eb722233536315d64c2deca22d  launcherV3.5.apk" | sha256sum -c
+          unzip -q launcherV3.5.apk 'assets/engine/*' 'lib/arm64-v8a/*' -d apk
+          cat > copy.py <<'EOF'
+          import filecmp, glob, hashlib, os, shutil
+          main = 'dest/app/src/main'
+          pairs = []
+          for n in ('e161.bin', 'e173.bin'):
+              pairs.append((f'apk/assets/engine/{n}', f'{main}/assets/engine/{n}', f'engine/{n}'))
+          for n in ('libclean161.so', 'libcleanmem.so', 'libs61.so', 'libshv.so'):
+              pairs.append((f'apk/lib/arm64-v8a/{n}', f'{main}/jniLibs/arm64-v8a/{n}', f'jniLibs/arm64-v8a/{n}'))
+          changed = {}
+          for s, d, key in pairs:
+              assert os.path.exists(d), d
+              shutil.copyfile(s, d)
+              assert filecmp.cmp(s, d, shallow=False)
+              changed[key] = hashlib.sha256(open(d, 'rb').read()).hexdigest()
+              print('IMPORTED', key, changed[key])
+          for m in glob.glob(f'{main}/assets/REFERENCE-*.sha256'):
+              out = []
+              for line in open(m).read().splitlines():
+                  parts = line.split(None, 1)
+                  if len(parts) == 2:
+                      for key, h in changed.items():
+                          if parts[1].lstrip('*').endswith(key):
+                              line = h + '  ' + parts[1]
+                  out.append(line)
+              open(m, 'w').write('\n'.join(out) + '\n')
+          EOF
+          python3 copy.py
+
+      - name: Commit and push branch
+        working-directory: dest
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b v35-engine
+          git add app/src/main/assets app/src/main/jniLibs
+          git commit -m "Test: V3.5 engine e161/e173 and four changed libs"
+          git push origin v35-engine
+          echo "PUSHED $(git rev-parse HEAD)"
