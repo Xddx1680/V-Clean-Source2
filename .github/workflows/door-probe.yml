@@ -19,6 +19,39 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           f=app/src/main/jniLibs/arm64-v8a/libcleanmem.so
           aarch64-linux-gnu-objdump -d --no-show-raw-insn $f > /tmp/d.txt
+          echo '=== SWITCH ==='
+          sed -n -E '/^    e070:/,/^    e0b4:/p' /tmp/d.txt
+          cat > /tmp/t.py <<'PY'
+          import re,struct,subprocess
+          f='app/src/main/jniLibs/arm64-v8a/libcleanmem.so'
+          d=open(f,'rb').read()
+          lines=open('/tmp/d.txt').read().split('\n')
+          seg=[l for l in lines if re.match(r'^ +e0[7-9a-b][0-9a-f]:',l)]
+          page=off=base=None; kind=None
+          for l in seg:
+              m=re.search(r'adrp\s+x\d+, ([0-9a-f]+)',l)
+              if m: page=int(m.group(1),16)
+              m=re.search(r'add\s+x\d+, x\d+, #0x([0-9a-f]+)',l)
+              if m and off is None and page is not None: off=page+int(m.group(1),16)
+              m=re.search(r'adr\s+x\d+, ([0-9a-f]+)',l)
+              if m: base=int(m.group(1),16)
+              m=re.search(r'ldr(s?[bhw])\s',l)
+              if m: kind=m.group(1)
+          print('TABLE',hex(off or 0),'BASE',hex(base or 0),'KIND',kind)
+          if off and base and kind:
+              n={'b':1,'sb':1,'h':2,'sh':2,'sw':4,'w':4}[kind]
+              for i in range(31):
+                  v=int.from_bytes(d[off+i*n:off+(i+1)*n],'little',signed=kind.startswith('s'))
+                  t=base+(v*4 if n<4 else v)
+                  print('OP',hex(0x13+i),'->',hex(t))
+          PY
+          python3 /tmp/t.py
+          echo '=== DOOR CASES ==='
+          for op in 0x1d; do
+            a=$(python3 /tmp/t.py | awk -v o="$op" '$1=="OP" && $2==o {print substr($4,3)}')
+            echo "case $op at $a"
+            sed -n -E "/^ +$a:/,+70p" /tmp/d.txt
+          done
           echo '=== CHAIN ==='
           sed -n -E '/^    9bc8:/,/^    9d40:/p' /tmp/d.txt
           echo '=== IMM 0x1d ==='
