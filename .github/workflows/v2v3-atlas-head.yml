@@ -1,0 +1,32 @@
+name: V2 vs V3 touch atlas header (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  head:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: v3
+          sparse-checkout: app/src/main/assets/touch
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: 65b015d01451ab17195c4fd5f29036d67a201aad
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: v2
+          sparse-checkout: app/src/main/assets/touch
+      - name: Headers
+        run: |
+          python3 - <<'PY'
+          import struct
+          for name in ('atlas.bin', 'at161.bin'):
+              for tag in ('v2', 'v3'):
+                  d = open(tag + '/app/src/main/assets/touch/' + name, 'rb').read()
+                  print('ATLAS', name, tag, 'size', len(d), 'head', d[:48].hex(' '), 'u16at12', struct.unpack_from('<H', d, 12)[0])
+          PY
