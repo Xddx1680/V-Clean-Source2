@@ -52,7 +52,8 @@ jobs:
           ref: ${{ github.event.inputs.ref || 'main' }}
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           path: src
-          fetch-depth: 1
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Show source commit
         working-directory: src
@@ -133,6 +134,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # v1 is only for commits that are on the source repo's main branch
+          if [ "$RELEASE_TAG" = v1 ] && ! git -C src merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
+            RELEASE_TAG=test
+            RELEASE_TITLE=test
+          fi
+          echo "publish to release: $RELEASE_TAG"
           apk="$(ls src/app/build/outputs/apk/debug/*.apk | head -n1)"
           test -f "$apk"
           mkdir -p out
