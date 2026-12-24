@@ -1,0 +1,62 @@
+name: V2 vs V3 engine diff (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: v3
+          sparse-checkout: |
+            app/src/main/assets/engine
+            app/src/main/jniLibs
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: 1cdd209a2aeeb8cee35d324ecb786dda0a534186
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: v2
+          sparse-checkout: |
+            app/src/main/assets/engine
+            app/src/main/jniLibs
+      - name: Compare
+        run: |
+          python3 - <<'PY'
+          import hashlib, re
+          for name in ('e161.bin', 'e173.bin'):
+              a = open('v2/app/src/main/assets/engine/' + name, 'rb').read()
+              b = open('v3/app/src/main/assets/engine/' + name, 'rb').read()
+              print('ENGINE', name, 'v2size', len(a), 'v3size', len(b), 'head', a[:16].hex(), b[:16].hex())
+              n = min(len(a), len(b))
+              diff = 0
+              runs = []
+              for off in range(0, n, 4096):
+                  x, y = a[off:min(off + 4096, n)], b[off:min(off + 4096, n)]
+                  if x == y:
+                      continue
+                  for i in range(len(x)):
+                      if x[i] != y[i]:
+                          diff += 1
+                          p = off + i
+                          if runs and p - runs[-1][1] <= 256:
+                              runs[-1][1] = p
+                          else:
+                              runs.append([p, p])
+              print('ENGINE', name, 'differing bytes', diff, 'of', n, 'regions', len(runs))
+              for s, e in runs[:40]:
+                  print('REGION', name, hex(s), hex(e), e - s + 1)
+          for lib in ('libcleanmem.so', 'libclean161.so'):
+              for tag, root in (('v2', 'v2'), ('v3', 'v3')):
+                  d = open(root + '/app/src/main/jniLibs/arm64-v8a/' + lib, 'rb').read()
+                  words = [s.decode() for s in re.findall(rb'[ -~]{4,}', d)]
+                  keys = ('e173', 'e161', 'build', 'sha', 'Java_', 'mismatch', 'libgtav')
+                  for w in words:
+                      if any(k in w for k in keys):
+                          print('STR', tag, lib, w[:160])
+          PY
