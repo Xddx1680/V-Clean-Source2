@@ -21,7 +21,20 @@ jobs:
           import re,subprocess
           f='app/src/main/jniLibs/arm64-v8a/libgtav.so'
           def dis(a,n=90):
-              o=subprocess.run(['aarch64-linux-gnu-objdump','-d','--no-show-raw-insn','--start-address=%d'%a,'--stop-address=%d'%(a+n*4),f],capture_output=True,text=True).stdout
+              d=open(f,'rb')
+              h=d.read(64)
+              phoff=int.from_bytes(h[32:40],'little'); size=int.from_bytes(h[54:56],'little'); num=int.from_bytes(h[56:58],'little')
+              raw=None
+              for i in range(num):
+                  d.seek(phoff+i*size); p=d.read(size)
+                  typ=int.from_bytes(p[0:4],'little'); off=int.from_bytes(p[8:16],'little'); va=int.from_bytes(p[16:24],'little'); fs=int.from_bytes(p[32:40],'little')
+                  if typ==1 and va<=a<va+fs:
+                      d.seek(off+a-va); raw=d.read(n*4)
+                      print('SEGMENT flags',int.from_bytes(p[4:8],'little'),'vaddr',hex(va),'first',raw[:16].hex())
+              if raw is None:
+                  print('NOT IN A LOADED SEGMENT',hex(a)); return []
+              open('/tmp/r.bin','wb').write(raw)
+              o=subprocess.run(['aarch64-linux-gnu-objdump','-D','-b','binary','-m','aarch64','--no-show-raw-insn','--adjust-vma=%d'%a,'/tmp/r.bin'],capture_output=True,text=True).stdout
               out=[]
               for l in o.split('\n'):
                   if not re.match(r'^ +[0-9a-f]+:',l): continue
