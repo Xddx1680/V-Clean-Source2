@@ -22,6 +22,10 @@ on:
         description: "Branch, tag or full 40-character commit of tanakorn1680/V-Clean-Source"
         required: false
         default: "main"
+      app_name:
+        description: "App name shown on the phone (empty = V Launcher)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -88,6 +92,8 @@ jobs:
 
       - name: Build Android app and run JVM tests
         working-directory: src
+        env:
+          ORG_GRADLE_PROJECT_appName: ${{ github.event.inputs.app_name }}
         run: |
           gradle :app:assembleDebug :app:testDebugUnitTest :modules:custom-server:test :modules:custom-server-android:test :modules:game-launch:test :modules:game-launch-android:test \
             --no-daemon --stacktrace
