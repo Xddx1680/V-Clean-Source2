@@ -1,0 +1,31 @@
+name: Scan packaged binaries for storage paths (read only)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          fetch-depth: 1
+      - name: Scan
+        working-directory: src/app
+        run: |
+          pat='Android/data|com\.thegwchr|getExternalFilesDir|externalDataPath|/storage/emulated|/sdcard'
+          echo '===BEGIN==='
+          find src/main/jniLibs src/main/assets -type f \( -name '*.so' -o -name '*.bin' \) | sort | while read -r f; do
+            echo "--- $f"
+            strings -a -n 5 "$f" | grep -E "$pat" | sort -u | head -n 20 || true
+          done
+          for j in libs/*.jar; do
+            echo "--- $j"
+            d=$(mktemp -d)
+            unzip -q "$j" -d "$d"
+            find "$d" -name '*.class' -exec strings -a -n 5 {} + | grep -E "$pat" | sort -u | head -n 20 || true
+          done
+          echo '===END==='
