@@ -48,9 +48,8 @@ jobs:
         run: |
           cat > inv.py <<'PY'
           import os, re, glob, json, hashlib, subprocess, collections, shutil
-          roots = glob.glob('ws/**/launcherV3.5', recursive=True)
-          assert roots, 'launcherV3.5 not found'
-          new_root, old_root, out = roots[0], 'v30', 'out'
+          new_root, old_root, out = 'ws/work/launcherV3.5', 'v30', 'out'
+          assert glob.glob(new_root + '/smali*'), 'V3.5 smali not found'
           os.makedirs(out, exist_ok=True)
           LIB = re.compile(r'^(androidx/|android/|kotlin/|kotlinx/|com/google/|org/intellij/|org/jetbrains/|java/|j\$/|_COROUTINE/)')
           def norm(t):
