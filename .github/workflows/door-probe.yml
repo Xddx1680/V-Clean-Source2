@@ -17,17 +17,13 @@ jobs:
       - name: Probe
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
-          cd app/src/main/jniLibs/arm64-v8a
-          for f in *.so; do
-            aarch64-linux-gnu-nm -D --defined-only $f 2>/dev/null | grep -q Java_com_thegwchr_fuzzy_CleanEntities_post && echo "OWNER $f"
-          done
-          f=$(for f in libclean*.so; do aarch64-linux-gnu-nm -D --defined-only $f | grep -q CleanEntities_post && echo $f; done | grep -v 161 | head -1)
-          echo "USING $f"
-          aarch64-linux-gnu-nm -D --defined-only -n $f | grep -i 'CleanEntities\|door\|vehicle'
+          f=app/src/main/jniLibs/arm64-v8a/libcleanmem.so
           aarch64-linux-gnu-objdump -d --no-show-raw-insn $f > /tmp/d.txt
-          echo '=== CMP 0x1d ==='
-          grep -n -E 'cmp\s+w[0-9]+, #0x1d$' /tmp/d.txt | head -40 || true
-          echo '=== JUMP TABLES ==='
-          grep -n -E 'br\s+x[0-9]+$' /tmp/d.txt | head -60 || true
-          echo '=== DOOR STRINGS ==='
-          strings -n 4 $f | grep -i 'door' || true
+          echo '=== POST ==='
+          sed -n '/<Java_com_thegwchr_fuzzy_CleanEntities_post@@*.*>:$/,+110p' /tmp/d.txt
+          echo '=== DISPATCH CANDIDATES ==='
+          grep -n -E 'cmp\s+w[0-9]+, #0x(2c|2d|2e|2f|30)$' /tmp/d.txt || true
+          for n in $(grep -n -E 'cmp\s+w[0-9]+, #0x(2c|2d|2e|2f|30)$' /tmp/d.txt | cut -d: -f1 | head -8); do
+            echo "--- around line $n ---"
+            sed -n "$((n-25)),$((n+25))p" /tmp/d.txt
+          done
