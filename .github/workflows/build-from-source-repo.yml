@@ -3,18 +3,17 @@ name: Build V-Clean-Source (from tanakorn1680)
 # Checks out tanakorn1680/V-Clean-Source into ./src and builds it on THIS account's runners.
 # Nothing is copied into this repository, so it always builds the newest code.
 #
-# The APK is NOT stored as an Actions artifact (saves artifact space). After a successful build it is
-# uploaded to the release "lastest" (tag v1) of THIS repository and replaces the APK of the previous build.
-# Only one APK is kept there.
-# Exception: ref = feature/coop-room (or release = coop) goes to the release "coop" (tag coop) instead,
-# also replacing the previous APK there. Release "lastest" is not touched by those builds.
+# The APK is NOT stored as an Actions artifact (saves artifact space).
+# Every run dispatched from branch coop-build is locked to release "coop", regardless of source ref.
+# Release "v1" can only be updated by a run dispatched from this repository's main branch with source ref main.
+# All other combinations go to release "test". Each release keeps only its latest APK.
 #
 # If tanakorn1680/V-Clean-Source is PRIVATE, add a repository secret named SOURCE_REPO_TOKEN
 # (Settings > Secrets and variables > Actions): a classic PAT of tanakorn1680 with scope `repo`,
 # or a fine-grained PAT with Contents: Read on V-Clean-Source. If it is public, no secret is needed.
 
 concurrency:
-  group: ${{ github.workflow }}-${{ (inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || 'main' }}
+  group: ${{ github.workflow }}-${{ (github.ref == 'refs/heads/coop-build' || inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || (github.ref == 'refs/heads/main' && (inputs.ref == '' || inputs.ref == 'main')) && 'main' || 'test' }}
   cancel-in-progress: true
 
 on:
@@ -38,8 +37,9 @@ permissions:
 
 env:
   SOURCE_REPO: tanakorn1680/V-Clean-Source
-  RELEASE_TAG: ${{ (inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || 'v1' }}
-  RELEASE_TITLE: ${{ (inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || 'lastest' }}
+  SOURCE_REF: ${{ inputs.ref || 'main' }}
+  RELEASE_TAG: ${{ (github.ref == 'refs/heads/coop-build' || inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || (github.ref == 'refs/heads/main' && (inputs.ref == '' || inputs.ref == 'main')) && 'v1' || 'test' }}
+  RELEASE_TITLE: ${{ (github.ref == 'refs/heads/coop-build' || inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || (github.ref == 'refs/heads/main' && (inputs.ref == '' || inputs.ref == 'main')) && 'lastest' || 'test' }}
 
 jobs:
   android-debug:
@@ -134,7 +134,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # v1 is only for commits that are on the source repo's main branch
+          # Defense in depth: the coop workflow branch must never publish to v1.
+          if [ "$GITHUB_REF" = "refs/heads/coop-build" ] && [ "$RELEASE_TAG" != "coop" ]; then
+            echo "::error::The coop-build branch is isolated to the coop release."
+            exit 1
+          fi
+          # Only a main-branch workflow using source ref main may publish to v1.
+          if [ "$RELEASE_TAG" = "v1" ] && { [ "$GITHUB_REF" != "refs/heads/main" ] || [ "$SOURCE_REF" != "main" ]; }; then
+            echo "::error::The v1 release requires workflow branch main and source ref main."
+            exit 1
+          fi
+          # Also require the selected source commit to be contained in source main.
           if [ "$RELEASE_TAG" = v1 ] && ! git -C src merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
             RELEASE_TAG=test
             RELEASE_TITLE=test
