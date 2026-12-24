@@ -1,0 +1,79 @@
+name: V2 vs V3 engine regions (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: v3
+          sparse-checkout: app/src/main/assets/engine
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: 65b015d01451ab17195c4fd5f29036d67a201aad
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: v2
+          sparse-checkout: app/src/main/assets/engine
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
+      - name: Dump regions
+        run: |
+          cat > /tmp/r.py <<'PY'
+          import struct, subprocess, re
+          REG = [(0x2a68984,4),(0x2a68ef8,4),(0x2a6940c,14),(0x2a69a9c,88),(0x2a6a220,180),(0x2a6a554,8)]
+          P = 'app/src/main/assets/engine/e173.bin'
+          a = open('v2/' + P, 'rb').read()
+          b = open('v3/' + P, 'rb').read()
+          phoff = struct.unpack_from('<Q', b, 32)[0]
+          shoff = struct.unpack_from('<Q', b, 40)[0]
+          phes, phn, shes, shn, shx = struct.unpack_from('<HHHHH', b, 54)
+          loads = []
+          for i in range(phn):
+              t, fl, off, va, pa, fs, ms, al = struct.unpack_from('<IIQQQQQQ', b, phoff + i * phes)
+              if t == 1:
+                  loads.append((off, va, fs, fl))
+                  print('LOAD off', hex(off), 'va', hex(va), 'filesz', hex(fs), 'flags', fl)
+          secs = [struct.unpack_from('<IIQQQQIIQQ', b, shoff + i * shes) for i in range(shn)] if shoff else []
+          names = b[secs[shx][4]:secs[shx][4] + secs[shx][5]] if secs else b''
+          syms = []
+          for s in secs:
+              if s[1] in (2, 11):
+                  link = secs[s[6]]
+                  for o in range(s[4], s[4] + s[5], 24):
+                      n, info, other, ndx, val, size = struct.unpack_from('<IBBHQQ', b, o)
+                      if val and (info & 15) == 2:
+                          end = b.index(b'\0', link[4] + n)
+                          syms.append((val, size, b[link[4] + n:end].decode('latin1')))
+          syms.sort()
+          print('SYMS functions', len(syms))
+          for off, n in REG:
+              va = None
+              for o, v, fs, fl in loads:
+                  if o <= off < o + fs:
+                      va, flags = off - o + v, fl
+              sec = [names[s[0]:names.index(b'\0', s[0])].decode() for s in secs if s[1] != 8 and s[4] <= off < s[4] + s[5]]
+              near = [x for x in syms if va is not None and x[0] <= va]
+              print('REGION off', hex(off), 'len', n, 'va', hex(va or 0), 'flags', flags, 'section', sec, 'sym', (near[-1][2], hex(va - near[-1][0]), hex(near[-1][1])) if near else None)
+              lo = (off - 32) & ~15
+              hi = (off + n + 32 + 15) & ~15
+              for tag, d in (('V2', a), ('V3', b)):
+                  for i in range(lo, hi, 16):
+                      row = d[i:i + 16]
+                      print('HEX', tag, hex(i), row.hex(' '), ''.join(chr(c) if 32 <= c < 127 else '.' for c in row))
+                  if flags & 1:
+                      s = (off - 24) & ~3
+                      e = (off + n + 24 + 3) & ~3
+                      open('/tmp/s.bin', 'wb').write(d[s:e])
+                      out = subprocess.check_output(['aarch64-linux-gnu-objdump', '-D', '-b', 'binary', '-maarch64', '--adjust-vma=' + hex(va - off + s), '/tmp/s.bin']).decode()
+                      for line in out.splitlines():
+                          if re.match(r'^\s+[0-9a-f]+:', line):
+                              print('ASM', tag, line.strip())
+          PY
+          python3 /tmp/r.py
