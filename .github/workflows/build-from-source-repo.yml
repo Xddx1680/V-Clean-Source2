@@ -6,13 +6,15 @@ name: Build V-Clean-Source (from tanakorn1680)
 # The APK is NOT stored as an Actions artifact (saves artifact space). After a successful build it is
 # uploaded to the release "lastest" (tag v1) of THIS repository and replaces the APK of the previous build.
 # Only one APK is kept there.
+# Exception: ref = feature/coop-room (or release = coop) goes to the release "coop" (tag coop) instead,
+# also replacing the previous APK there. Release "lastest" is not touched by those builds.
 #
 # If tanakorn1680/V-Clean-Source is PRIVATE, add a repository secret named SOURCE_REPO_TOKEN
 # (Settings > Secrets and variables > Actions): a classic PAT of tanakorn1680 with scope `repo`,
 # or a fine-grained PAT with Contents: Read on V-Clean-Source. If it is public, no secret is needed.
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ (inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || 'main' }}
   cancel-in-progress: true
 
 on:
@@ -22,6 +24,10 @@ on:
         description: "Branch, tag or full 40-character commit of tanakorn1680/V-Clean-Source"
         required: false
         default: "main"
+      release:
+        description: "Type coop to publish to the coop release (needed when ref is a commit SHA of the coop branch)"
+        required: false
+        default: ""
       app_name:
         description: "App name shown on the phone (empty = V Launcher)"
         required: false
@@ -32,8 +38,8 @@ permissions:
 
 env:
   SOURCE_REPO: tanakorn1680/V-Clean-Source
-  RELEASE_TAG: v1
-  RELEASE_TITLE: lastest
+  RELEASE_TAG: ${{ (inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || 'v1' }}
+  RELEASE_TITLE: ${{ (inputs.release == 'coop' || inputs.ref == 'feature/coop-room') && 'coop' || 'lastest' }}
 
 jobs:
   android-debug:
@@ -122,7 +128,7 @@ jobs:
           apk="$(ls src/app/build/outputs/apk/debug/*.apk | head -n1)"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -i 'SHA-256'
 
-      - name: Publish APK to release "lastest" (replaces the previous APK)
+      - name: Publish APK to the release (replaces the previous APK)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
