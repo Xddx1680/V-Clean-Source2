@@ -13,51 +13,17 @@ jobs:
           repository: tanakorn1680/V-Clean-Source
           ref: main
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
-          sparse-checkout: app/src/main/jniLibs
-      - name: Probe libgtav door functions
+          sparse-checkout: |
+            app/src/main/jniLibs
+            app/src/main/assets/engine
+      - name: Compare with V3.0
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
-          cat > /tmp/p.py <<'PY'
-          import re,subprocess
-          f='app/src/main/jniLibs/arm64-v8a/libgtav.so'
-          def dis(a,n=90):
-              d=open(f,'rb')
-              h=d.read(64)
-              phoff=int.from_bytes(h[32:40],'little'); size=int.from_bytes(h[54:56],'little'); num=int.from_bytes(h[56:58],'little')
-              raw=None
-              for i in range(num):
-                  d.seek(phoff+i*size); p=d.read(size)
-                  typ=int.from_bytes(p[0:4],'little'); off=int.from_bytes(p[8:16],'little'); va=int.from_bytes(p[16:24],'little'); fs=int.from_bytes(p[32:40],'little')
-                  if typ==1 and va<=a<va+fs:
-                      d.seek(off+a-va); raw=d.read(n*4)
-                      print('SEGMENT flags',int.from_bytes(p[4:8],'little'),'vaddr',hex(va),'first',raw[:16].hex())
-              if raw is None:
-                  print('NOT IN A LOADED SEGMENT',hex(a)); return []
-              open('/tmp/r.bin','wb').write(raw)
-              o=subprocess.run(['aarch64-linux-gnu-objdump','-D','-b','binary','-m','aarch64','--no-show-raw-insn','--adjust-vma=%d'%a,'/tmp/r.bin'],capture_output=True,text=True).stdout
-              out=[]
-              for l in o.split('\n'):
-                  if not re.match(r'^ +[0-9a-f]+:',l): continue
-                  out.append(l.split(' <')[0])
-                  if re.search(r':\s+ret\b',l): break
-              return out
-          seen=set()
-          def walk(a,depth,name):
-              if a in seen: return
-              seen.add(a)
-              body=dis(a)
-              print('=== FUNC %s %s depth %d ==='%(name,hex(a),depth))
-              print('\n'.join(body))
-              if depth<2:
-                  for l in body:
-                      m=re.search(r':\s+(bl|b)\s+([0-9a-f]+)',l)
-                      if m:
-                          t=int(m.group(2),16)
-                          if t<a or t>a+len(body)*4: walk(t,depth+1,name)
-          walk(0x17a3ac8,0,'OPEN')
-          walk(0x17abd78,0,'SHUT')
-          PY
-          python3 /tmp/p.py
-          echo '=== SEGMENTS ==='
-          ls -l app/src/main/jniLibs/arm64-v8a/libgtav.so app/src/main/jniLibs/arm64-v8a/libgtavs.so
-          aarch64-linux-gnu-readelf -l --wide app/src/main/jniLibs/arm64-v8a/libgtav.so | head -30
+          gh release download Input_APK -R Freed1680/APKde -p launcher.V3.0.apk
+          unzip -q launcher.V3.0.apk 'lib/arm64-v8a/*' 'assets/engine/*' -d v30
+          for f in v30/lib/arm64-v8a/* v30/assets/engine/*; do
+            r=${f#v30/}
+            case $r in lib/*) o=app/src/main/jniLibs/${r#lib/};; *) o=app/src/main/$r;; esac
+            if [ ! -f $o ]; then echo "CMP MISSING $r"; elif cmp -s $f $o; then echo "CMP SAME $r"; else echo "CMP DIFF $r"; fi
+          done
