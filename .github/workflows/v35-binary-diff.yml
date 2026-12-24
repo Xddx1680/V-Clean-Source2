@@ -1,0 +1,46 @@
+name: V3.5 assets and libs diff (read only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  v35-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            app/src/main/assets
+            app/src/main/jniLibs
+
+      - name: Download launcherV3.5.apk
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release download Input_APK -R Freed1680/APKde -p launcherV3.5.apk
+          echo "b558483310daecee033e68d5a88bceaf2da279eb722233536315d64c2deca22d  launcherV3.5.apk" | sha256sum -c
+
+      - name: Compare
+        run: |
+          set -euo pipefail
+          unzip -q launcherV3.5.apk 'assets/*' 'lib/arm64-v8a/*' -d apk
+          libs=$(dirname "$(find src/app/src/main -name '*.so' | head -n1)")
+          (cd apk/assets && find . -type f | sort) | while read -r f; do
+            s="src/app/src/main/assets/$f"
+            if [ ! -f "$s" ]; then echo "ASSET NEW $f $(stat -c %s "apk/assets/$f")"
+            elif ! cmp -s "apk/assets/$f" "$s"; then echo "ASSET CHANGED $f $(stat -c %s "apk/assets/$f")"; fi
+          done
+          for f in apk/lib/arm64-v8a/*.so; do
+            n=$(basename "$f")
+            if [ ! -f "$libs/$n" ]; then echo "LIB NEW $n"
+            elif ! cmp -s "$f" "$libs/$n"; then echo "LIB CHANGED $n"; else echo "LIB SAME $n"; fi
+          done
+          echo DIFF DONE
