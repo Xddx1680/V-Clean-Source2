@@ -30,10 +30,6 @@ on:
         description: "Separate release tag (empty = v1 for main, test otherwise)"
         required: false
         default: ""
-      minify:
-        description: "R8/ProGuard is on by default. Set to false/0/no to disable it for this build only."
-        required: false
-        default: ""
 
 permissions:
   contents: write
@@ -103,12 +99,11 @@ jobs:
         working-directory: src
         env:
           ORG_GRADLE_PROJECT_appName: ${{ github.event.inputs.app_name }}
-          ORG_GRADLE_PROJECT_enableMinify: ${{ github.event.inputs.minify }}
         run: |
           gradle :app:assembleDebug :app:testDebugUnitTest :modules:custom-server:test :modules:custom-server-android:test :modules:game-launch:test :modules:game-launch-android:test \
             --no-daemon --stacktrace
 
-      - name: Upload R8 mapping file (only exists when minify was on; harmless no-op otherwise)
+      - name: Upload R8 mapping file
         if: always()
         uses: actions/upload-artifact@v4
         with:
