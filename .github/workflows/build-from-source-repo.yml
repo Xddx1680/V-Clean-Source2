@@ -26,6 +26,10 @@ on:
         description: "App name shown on the phone (empty = V Launcher)"
         required: false
         default: ""
+      release:
+        description: "Separate release tag (empty = v1 for main, test otherwise)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -126,12 +130,17 @@ jobs:
       - name: Publish APK to release "lastest" (replaces the previous APK)
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_OVERRIDE: ${{ github.event.inputs.release }}
         run: |
           set -euo pipefail
           # v1 is only for commits that are on the source repo's main branch
           if [ "$RELEASE_TAG" = v1 ] && ! git -C src merge-base --is-ancestor "$SOURCE_SHA" origin/main; then
             RELEASE_TAG=test
             RELEASE_TITLE=test
+          fi
+          if [ -n "$RELEASE_OVERRIDE" ]; then
+            RELEASE_TAG="$RELEASE_OVERRIDE"
+            RELEASE_TITLE="$RELEASE_OVERRIDE"
           fi
           echo "publish to release: $RELEASE_TAG"
           apk="$(ls src/app/build/outputs/apk/debug/*.apk | head -n1)"
