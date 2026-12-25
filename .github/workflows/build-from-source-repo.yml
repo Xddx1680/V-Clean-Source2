@@ -108,6 +108,15 @@ jobs:
           gradle :app:assembleDebug :app:testDebugUnitTest :modules:custom-server:test :modules:custom-server-android:test :modules:game-launch:test :modules:game-launch-android:test \
             --no-daemon --stacktrace
 
+      - name: Upload R8 mapping file (only exists when minify was on; harmless no-op otherwise)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-${{ github.run_id }}
+          path: src/app/build/outputs/mapping/debug/mapping.txt
+          if-no-files-found: ignore
+          retention-days: 90
+
       - name: Summarize failed unit tests
         if: failure()
         working-directory: src
