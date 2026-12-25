@@ -30,6 +30,10 @@ on:
         description: "Separate release tag (empty = v1 for main, test otherwise)"
         required: false
         default: ""
+      minify:
+        description: "Enable R8/ProGuard for this build only (true = on; empty/false = off, same as before)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -99,6 +103,7 @@ jobs:
         working-directory: src
         env:
           ORG_GRADLE_PROJECT_appName: ${{ github.event.inputs.app_name }}
+          ORG_GRADLE_PROJECT_enableMinify: ${{ github.event.inputs.minify }}
         run: |
           gradle :app:assembleDebug :app:testDebugUnitTest :modules:custom-server:test :modules:custom-server-android:test :modules:game-launch:test :modules:game-launch-android:test \
             --no-daemon --stacktrace
