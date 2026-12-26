@@ -14,18 +14,27 @@ jobs:
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           path: src
           sparse-checkout: app/src/main/jniLibs
-      - name: Disassemble
+      - name: Functions that use the tank (0x1c09c), mode (0x1c0a0) and hold time (0x1c090)
         run: |
           sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
-          cd src/app/src/main/jniLibs/arm64-v8a
-          for so in libclean161.so libcleanmem.so; do
-            echo "=== $so"
-            aarch64-linux-gnu-nm -D -S --defined-only $so | grep -i nitro || true
-            aarch64-linux-gnu-nm -D -S --defined-only $so | grep -i 'CleanNitro_' | while read addr size type name; do
-              echo "--- $name"
-              aarch64-linux-gnu-objdump -d --no-show-raw-insn --start-address=0x$addr --stop-address=$(printf '0x%x' $((16#$addr + 16#$size))) $so | tail -n +7
-            done
-            echo "--- strings"
-            strings -n 4 $so | grep -iE 'nitro|boost|tank|rocket' || true
-          done
-          cmp libclean161.so libcleanmem.so && echo SAME || echo DIFFERENT
+          aarch64-linux-gnu-objdump -d --no-show-raw-insn src/app/src/main/jniLibs/arm64-v8a/libclean161.so > dis.txt
+          python3 - <<'PY'
+          import re
+          lines = [l.rstrip() for l in open('dis.txt') if re.match(r'\s+[0-9a-f]+:', l)]
+          pages, hits = {}, []
+          for i, l in enumerate(lines):
+              m = re.search(r'\tadrp\t(x\d+), 1c000 ', l)
+              if m:
+                  for j in range(i + 1, min(i + 12, len(lines))):
+                      if re.search(r'(%s, #0x(9c|a0|90)\b)|(\[%s, #(156|160|144)\])' % (m.group(1), m.group(1)), lines[j]):
+                          hits.append(j)
+          show = set()
+          for h in hits:
+              show.update(range(max(0, h - 60), min(len(lines), h + 60)))
+          print('HITS', len(hits), 'LINES', len(show))
+          last = -2
+          for i in sorted(show):
+              if i != last + 1: print('.....')
+              print('D', lines[i].strip(), '<== HIT' if i in hits else '')
+              last = i
+          PY
