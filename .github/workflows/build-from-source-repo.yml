@@ -84,14 +84,6 @@ jobs:
               print('ICONS', d, sizes)
           PY
 
-      - name: Build the 512 px LIGHT atlases
-        working-directory: src
-        run: |
-          if [ -f tools/make_theme_atlas.py ]; then
-            pip install --quiet pillow
-            python3 tools/make_theme_atlas.py app/src/main/assets touch_light
-          fi
-
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
