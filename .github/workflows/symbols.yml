@@ -15,14 +15,70 @@ jobs:
           repository: tanakorn1680/V-Clean-Source
           ref: feature/coop-room
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
-          sparse-checkout: app/src/main/jniLibs/arm64-v8a
-      - name: List player related symbols
+          sparse-checkout: |
+            app/src/main/jniLibs/arm64-v8a
+            app/src/main/assets/engine
+      - name: What the add-player code calls
         run: |
-          f=app/src/main/jniLibs/arm64-v8a/libgtav.so
-          readelf -sW "$f" | awk '$1 ~ /^[0-9]+:$/ && $8 != "" {print $2, $3, $8}' > all.txt
-          echo "TOTAL $(wc -l < all.txt)"
-          c++filt < all.txt > names.txt
-          for p in 'NetworkBot|netBot' 'CNetworkSession::(Host|Init|Is|Start|Enter)' 'NetworkInterface::' 'CNetworkObjectMgr::|netObjectMgrBase::(Init|RegisterNetworkObject|PlayerHas)' 'CNetObj(Player|Ped)::(Create|Clone|CNetObj)' 'CPlayerInfo::|CPlayerSyncTree|CNetworkPlayerMgr::' 'CommandNetworkIsGameInProgress|CommandNetworkIsSessionStarted|CommandNetworkSessionHost'; do
-            echo "== $p : $(grep -cE "$p" names.txt || true)"
-            grep -E "$p" names.txt | cut -c1-220 | head -n 14 || true
-          done
+          python3 -m venv v && ./v/bin/pip -q install capstone==5.0.3 pyelftools==0.31
+          cat > a.py <<'PY'
+          import bisect, struct, subprocess, array
+          from elftools.elf.elffile import ELFFile
+          from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+          sf = ELFFile(open('app/src/main/jniLibs/arm64-v8a/libgtav.so','rb'))
+          syms = sorted((s['st_value'], s['st_size'], s.name) for s in sf.get_section_by_name('.symtab').iter_symbols() if s['st_value'] and s.name)
+          addrs = [s[0] for s in syms]
+          names = subprocess.run(['c++filt'], input='\n'.join(s[2] for s in syms), capture_output=True, text=True).stdout.split('\n')
+          def name(a):
+              i = bisect.bisect_right(addrs, a) - 1
+              if i >= 0 and a < syms[i][0] + max(syms[i][1], 1):
+                  d = a - syms[i][0]
+                  return names[i][:110] + ('+%#x' % d if d else '')
+              return '?%#x' % a
+          data = open('app/src/main/assets/engine/e173.bin','rb').read()
+          print('magic', data[:4])
+          ef = ELFFile(open('app/src/main/assets/engine/e173.bin','rb'))
+          loads = [(s['p_vaddr'], s['p_offset'], s['p_filesz'], s['p_flags']) for s in ef.iter_segments() if s['p_type']=='PT_LOAD']
+          def read(a, n):
+              for v, o, z, f in loads:
+                  if v <= a < v + z: return data[o+a-v:o+a-v+n]
+              return b''
+          md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+          def show(word):
+              for i,(a,size,_) in enumerate(syms):
+                  if names[i].startswith(word):
+                      print('\n###', names[i][:100], hex(a), size)
+                      page = {}; out = []
+                      for ins in md.disasm(read(a, size), a):
+                          ops = ins.op_str
+                          if ins.mnemonic == 'adrp':
+                              r, v = ops.split(', #'); page[r] = int(v, 16)
+                          elif ins.mnemonic in ('add','ldr','ldrb','str','strb'):
+                              p = ops.replace('[','').replace(']','').replace('!','').split(', ')
+                              if len(p) == 3 and p[1] in page and p[2].startswith('#'):
+                                  t = name(page[p[1]] + int(p[2][1:], 0))
+                                  if not t.startswith('?'): out.append('  data %s %s' % (ins.mnemonic, t))
+                          elif ins.mnemonic == 'bl':
+                              out.append('  call ' + name(int(ops[1:], 16)))
+                          elif ins.mnemonic == 'blr':
+                              out.append('  call (virtual)')
+                      print('\n'.join(out[:70]))
+                      return
+              print('not found', word)
+          for w in ('CNetworkPlayerMgr::AddTemporaryPlayer', 'CNetworkPlayerMgr::AddRemotePlayer', 'CNetworkPlayerMgr::AllocatePlayer', 'rage::netPlayerMgrBase::AddRemotePlayer'):
+              show(w)
+          want = {a: names[i] for i,(a,s,_) in enumerate(syms) if 'CNetworkPlayerMgr::Add' in names[i]}
+          print('\n### callers')
+          for v, o, z, f in loads:
+              if not f & 1: continue
+              words = array.array('I', data[o:o+(z & ~3)])
+              for i, w in enumerate(words):
+                  if w & 0xFC000000 in (0x94000000, 0x14000000):
+                      imm = w & 0x3FFFFFF
+                      if imm & 0x2000000: imm -= 0x4000000
+                      t = v + 4*i + 4*imm
+                      if t in want:
+                          c = name(v + 4*i)
+                          if not c.startswith(want[t][:110]): print(want[t][:60], '<=', c)
+          PY
+          ./v/bin/python a.py
