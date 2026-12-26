@@ -1,0 +1,36 @@
+name: Co-op libshv check (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/coop-room
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          sparse-checkout: |
+            app/src/main/jniLibs
+            app/src/main/cpp
+      - name: Compare build IDs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
+          gh release download test -R "$GITHUB_REPOSITORY" -p app-debug.apk -D apk
+          unzip -q -o apk/app-debug.apk 'lib/arm64-v8a/lib*' -d apk
+          curl -sS -X POST https://protection-lua.vercel.app/api/license/home-payload -H 'Content-Type: application/json' -d '{"product":"vc","device_id":"0123456789abcdef","get":true}' -o server.bin
+          if unzip -q -o server.bin -d server; then echo 'server zip: ok'; else echo "server answer: $(head -c 300 server.bin)"; fi
+          echo '=== expected (coop_core.h)'
+          grep -n -A4 -E 'kShvBuildId|kTickWords|kTick ' src/app/src/main/cpp/coop_core.h
+          for f in src/app/src/main/jniLibs/arm64-v8a/lib{shv,s61}.so apk/lib/arm64-v8a/lib{shv,s61}.so server/lib{shv,s61}.so; do
+            [ -f "$f" ] || continue
+            echo "=== FILE $f"
+            sha256sum "$f" | cut -d' ' -f1
+            aarch64-linux-gnu-readelf -n "$f" | grep 'Build ID' || echo 'no build id'
+            aarch64-linux-gnu-objdump -d --start-address=0x1ad14 --stop-address=0x1ad24 "$f" | grep -E '^ +1ad' || true
+          done
