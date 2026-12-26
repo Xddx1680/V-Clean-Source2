@@ -34,3 +34,7 @@ jobs:
             aarch64-linux-gnu-readelf -n "$f" | grep 'Build ID' || echo 'no build id'
             aarch64-linux-gnu-objdump -d --start-address=0x1ad14 --stop-address=0x1ad24 "$f" | grep -E '^ +1ad' || true
           done
+          echo '=== LAYOUT server/libshv.so'
+          aarch64-linux-gnu-readelf -hlW server/libshv.so
+          echo '=== IMPORTS'
+          aarch64-linux-gnu-nm -D --undefined-only server/libshv.so | grep -E 'dl_iterate|dlopen|dlsym|mprotect|munmap|mmap|prctl|memfd' || true
