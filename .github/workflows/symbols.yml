@@ -1,0 +1,28 @@
+name: Read engine symbols (no build)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  symbols:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/coop-room
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          sparse-checkout: app/src/main/jniLibs/arm64-v8a
+      - name: List player related symbols
+        run: |
+          f=app/src/main/jniLibs/arm64-v8a/libgtav.so
+          readelf -sW "$f" | awk '$1 ~ /^[0-9]+:$/ && $8 != "" {print $2, $3, $8}' > all.txt
+          echo "TOTAL $(wc -l < all.txt)"
+          c++filt < all.txt > names.txt
+          for p in 'PlayerPed' 'CNetGamePlayer' 'CNetObjPlayer' 'CPlayerInfo::CPlayerInfo' 'CPedFactory::' 'AddPlayer|AddRemotePlayer|NetworkPlayerMgr'; do
+            echo "== $p : $(grep -cE "$p" names.txt || true)"
+            grep -E "$p" names.txt | cut -c1-220 | head -n 25 || true
+          done
