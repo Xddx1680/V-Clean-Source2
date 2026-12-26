@@ -38,3 +38,32 @@ jobs:
           aarch64-linux-gnu-readelf -hlW server/libshv.so
           echo '=== IMPORTS'
           aarch64-linux-gnu-nm -D --undefined-only server/libshv.so | grep -E 'dl_iterate|dlopen|dlsym|mprotect|munmap|mmap|prctl|memfd' || true
+      - name: Test the finder on the real libraries
+        run: |
+          cd src/app/src/main/cpp
+          g++ -std=c++17 -Wall -Wextra -Werror coop_core_test.cpp -o /tmp/core && /tmp/core
+          g++ -std=c++17 -fsyntax-only -Wall -Wextra -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" coop_native.cpp && echo 'coop_native.cpp syntax ok'
+          cat > /tmp/real.cpp <<'CPP'
+          #include <elf.h>
+          #include <cstdio>
+          #include <fstream>
+          #include <iterator>
+          #include <vector>
+          #include "coop_core.h"
+          int main(int argc, char** argv) {
+              for (int a = 1; a < argc; a++) {
+                  std::ifstream in(argv[a], std::ios::binary);
+                  std::vector<char> f((std::istreambuf_iterator<char>(in)), {});
+                  const auto* h = reinterpret_cast<const Elf64_Ehdr*>(f.data());
+                  const auto* p = reinterpret_cast<const Elf64_Phdr*>(f.data() + h->e_phoff);
+                  bool found = false;
+                  for (int i = 0; i < h->e_phnum; i++)
+                      if (p[i].p_type == PT_LOAD && p[i].p_offset == 0 && (p[i].p_flags & PF_R))
+                          found = coop::hasShvBuildId(reinterpret_cast<const uint8_t*>(f.data()), p[i].p_filesz);
+                  std::printf("found=%d %s\n", found, argv[a]);
+              }
+          }
+          CPP
+          g++ -std=c++17 -I. /tmp/real.cpp -o /tmp/real
+          j=../jniLibs/arm64-v8a
+          /tmp/real $j/libshv.so $j/libs61.so $j/libopeniv.so "$GITHUB_WORKSPACE"/apk/lib/arm64-v8a/lib{shv,s61}.so
