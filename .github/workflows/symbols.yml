@@ -79,6 +79,29 @@ jobs:
                       t = v + 4*i + 4*imm
                       if t in want:
                           c = name(v + 4*i)
-                          if not c.startswith(want[t][:110]): print(want[t][:60], '<=', c)
+          print('\n### names')
+          import re
+          for p in ('CGameWorld::', 'CreatePlayer|SetupPlayer|InitPlayer|RemovePlayer\\b', 'CNetwork::', 'CPedFactory|PedFactory', 'vtable for C?Network(PlayerMgr|ObjectMgr|Session)|vtable for CNet(GamePlayer|ObjPlayer|ObjPed)'):
+              hit = [(hex(syms[i][0]), names[i][:130]) for i in range(len(syms)) if re.search(p, names[i])]
+              print('==', p, ':', len(hit))
+              for h in hit[:14]: print(' ', *h)
+          print('\n### vtables holding the add-player code')
+          print([(s.name, s['sh_type']) for s in ef.iter_sections() if 'rel' in s.name])
+          rel = {}
+          for s in ef.iter_sections():
+              if s['sh_type'] == 'SHT_RELA':
+                  for r in s.iter_relocations():
+                      if r['r_info_type'] == 1027: rel[r['r_offset']] = r['r_addend']
+          def slot(a):
+              if a in rel: return rel[a]
+              b = read(a, 8)
+              return struct.unpack('<Q', b)[0] if len(b) == 8 else 0
+          where = set(k for k, v in rel.items() if v in want)
+          for v, o, z, f in loads:
+              if f & 1: continue
+              for off in range((-v) % 8, z - 7, 8):
+                  if struct.unpack_from('<Q', data, o + off)[0] in want: where.add(v + off)
+          for w in sorted(where)[:8]:
+              print(hex(w), 'holds', want[slot(w)][:60], 'inside', name(w))
           PY
           ./v/bin/python a.py
