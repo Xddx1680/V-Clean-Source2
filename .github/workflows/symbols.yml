@@ -22,7 +22,7 @@ jobs:
           readelf -sW "$f" | awk '$1 ~ /^[0-9]+:$/ && $8 != "" {print $2, $3, $8}' > all.txt
           echo "TOTAL $(wc -l < all.txt)"
           c++filt < all.txt > names.txt
-          for p in 'PlayerPed' 'CNetGamePlayer' 'CNetObjPlayer' 'CPlayerInfo::CPlayerInfo' 'CPedFactory::' 'AddPlayer|AddRemotePlayer|NetworkPlayerMgr'; do
+          for p in 'NetworkBot|netBot' 'CNetworkSession::(Host|Init|Is|Start|Enter)' 'NetworkInterface::' 'CNetworkObjectMgr::|netObjectMgrBase::(Init|RegisterNetworkObject|PlayerHas)' 'CNetObj(Player|Ped)::(Create|Clone|CNetObj)' 'CPlayerInfo::|CPlayerSyncTree|CNetworkPlayerMgr::' 'CommandNetworkIsGameInProgress|CommandNetworkIsSessionStarted|CommandNetworkSessionHost'; do
             echo "== $p : $(grep -cE "$p" names.txt || true)"
-            grep -E "$p" names.txt | cut -c1-220 | head -n 25 || true
+            grep -E "$p" names.txt | cut -c1-220 | head -n 14 || true
           done
