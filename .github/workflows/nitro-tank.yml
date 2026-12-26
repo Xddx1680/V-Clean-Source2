@@ -1,0 +1,51 @@
+name: Nitro tank (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          sparse-checkout: app/src/main/jniLibs
+      - name: Annotated disassembly
+        run: |
+          sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
+          cat > dis.py <<'PY'
+          import re, subprocess, sys, hashlib
+          def run(*a):
+              return subprocess.run(a, capture_output=True, text=True, check=True).stdout
+          d = 'src/app/src/main/jniLibs/arm64-v8a/'
+          for lib in ('libclean161.so', 'libcleanmem.so'):
+              p = d + lib
+              print('=== LIB', lib, hashlib.sha256(open(p, 'rb').read()).hexdigest())
+              print(run('aarch64-linux-gnu-readelf', '-SW', p))
+              print('=== SYMS', lib)
+              print(run('aarch64-linux-gnu-nm', '-D', '--print-size', p))
+              if lib == 'libcleanmem.so':
+                  continue
+              print('=== DIS', lib)
+              page = {}
+              for l in run('aarch64-linux-gnu-objdump', '-d', '--no-show-raw-insn', p).splitlines():
+                  if not re.match(r'\s+[0-9a-f]+:', l):
+                      if l.endswith('>:'): print('F', l)
+                      continue
+                  l = l.strip()
+                  note = ''
+                  m = re.search(r'\tadrp\t(x\d+), ([0-9a-f]+)', l)
+                  if m:
+                      page[m.group(1)] = int(m.group(2), 16)
+                  else:
+                      a = re.search(r'\tadd\tx\d+, (x\d+), #0x([0-9a-f]+)', l)
+                      b = re.search(r'\[(x\d+), #(\d+)\]', l)
+                      if a and a.group(1) in page: note = ' ; G=0x%x' % (page[a.group(1)] + int(a.group(2), 16))
+                      elif b and b.group(1) in page: note = ' ; G=0x%x' % (page[b.group(1)] + int(b.group(2)))
+                  print(l + note)
+          PY
+          python3 dis.py
