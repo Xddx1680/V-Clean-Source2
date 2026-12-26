@@ -1,0 +1,31 @@
+name: CleanNitro natives (read only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          sparse-checkout: app/src/main/jniLibs
+      - name: Disassemble
+        run: |
+          sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
+          cd src/app/src/main/jniLibs/arm64-v8a
+          for so in libclean161.so libcleanmem.so; do
+            echo "=== $so"
+            aarch64-linux-gnu-nm -D -S --defined-only $so | grep -i nitro || true
+            aarch64-linux-gnu-nm -D -S --defined-only $so | grep -i 'CleanNitro_' | while read addr size type name; do
+              echo "--- $name"
+              aarch64-linux-gnu-objdump -d --no-show-raw-insn --start-address=0x$addr --stop-address=$(printf '0x%x' $((16#$addr + 16#$size))) $so | tail -n +7
+            done
+            echo "--- strings"
+            strings -n 4 $so | grep -iE 'nitro|boost|tank|rocket' || true
+          done
+          cmp libclean161.so libcleanmem.so && echo SAME || echo DIFFERENT
