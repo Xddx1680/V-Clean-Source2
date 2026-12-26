@@ -85,6 +85,14 @@ jobs:
           gradle-version: "9.8.1"
           build-root-directory: src
 
+      - name: Start the co-op relay with its own setup script (real broker test)
+        working-directory: src
+        run: |
+          if [ -f relay/setup-relay.sh ]; then
+            sudo sh relay/setup-relay.sh
+            echo "VL_RELAY_TEST=127.0.0.1:1883" >> "$GITHUB_ENV"
+          fi
+
       - name: Restore the fixed signing key
         env:
           DEV_KEYSTORE_B64: ${{ secrets.DEV_KEYSTORE_B64 }}
@@ -104,6 +112,10 @@ jobs:
         run: |
           gradle :app:assembleDebug :app:testDebugUnitTest :modules:custom-server:test :modules:custom-server-android:test :modules:game-launch:test :modules:game-launch-android:test \
             --no-daemon --stacktrace
+
+      - name: Show relay connections
+        if: always()
+        run: sudo grep -E 'New client connected|disconnected|rror' /var/log/mosquitto/mosquitto.log | tail -n 30 || true
 
       - name: Summarize failed unit tests
         if: failure()
