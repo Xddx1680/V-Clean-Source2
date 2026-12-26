@@ -18,17 +18,17 @@ jobs:
           sparse-checkout: |
             app/src/main/jniLibs/arm64-v8a
             app/src/main/assets/engine
-      - name: Is multiplayer locked in this game
+      - name: Who creates the player character
         run: |
           python3 -m venv v && ./v/bin/pip -q install capstone==5.0.3 pyelftools==0.31
           cat > a.py <<'PY'
-          import subprocess
+          import re, struct, subprocess
           from elftools.elf.elffile import ELFFile
           from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
           sf = ELFFile(open('app/src/main/jniLibs/arm64-v8a/libgtav.so','rb'))
           syms = [(s['st_value'], s['st_size'], s.name) for s in sf.get_section_by_name('.symtab').iter_symbols() if s['st_value'] and s.name]
           names = subprocess.run(['c++filt'], input='\n'.join(s[2] for s in syms), capture_output=True, text=True).stdout.split('\n')
-          by = {a: names[i][:100] for i,(a,_,_) in enumerate(syms)}
+          by = {a: names[i][:110] for i,(a,_,_) in enumerate(syms)}
           data = open('app/src/main/assets/engine/e173.bin','rb').read()
           ef = ELFFile(open('app/src/main/assets/engine/e173.bin','rb'))
           loads = [(s['p_vaddr'], s['p_offset'], s['p_filesz']) for s in ef.iter_segments() if s['p_type']=='PT_LOAD']
@@ -36,31 +36,36 @@ jobs:
               for v, o, z in loads:
                   if v <= a < v + z: return data[o+a-v:o+a-v+n]
               return b''
+          pat = re.compile(r'CPedFactory::|CloneCreate|CloneObject|CreatePlayer|CPlayerCreationDataNode|CPedCreationDataNode|CNetObjPlayer::(CNetObjPlayer|CreateNetObj|SetPlayerCreateData|SetPedCreateData)|CNetObjPed::(CreateNetObj|SetPedCreateData)|CPlayerSyncTree::')
+          hit = {a: names[i] for i,(a,_,_) in enumerate(syms) if pat.search(names[i])}
+          print('SYMS total', len(syms), 'matched', len(hit))
+          for a in sorted(hit)[:90]: print('S %08x %s' % (a, hit[a][:150]))
           md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-          at = {names[i]: a for i,(a,_,_) in enumerate(syms)}
-          off = at['CNetwork::IsMultiplayerDisabled()']
-          print('BODY IsMultiplayerDisabled')
-          for n, ins in enumerate(md.disasm(read(off, 200), off)):
-              print(' ', ins.mnemonic, ins.op_str, by.get(int(ins.op_str[1:], 16), '') if ins.mnemonic in ('bl','b') else '')
-              if ins.mnemonic == 'ret' or n > 40: break
-          want = {at[k]: k for k in at if k in ('CNetwork::sm_bMultiplayerLocked','CNetwork::sm_bGoStraightToMultiplayer')}
-          print('USERS')
+          main = [a for a,n in hit.items() if re.search(r'CPedFactory::Create|ProcessCloneCreate|HandleCloneCreate|CreateCloneObject|CreatePlayer', n)]
+          print('CALLERS')
           shown = 0
+          for v, o, z in loads:
+              for k in range(0, z - 3, 4):
+                  w = struct.unpack_from('<I', data, o + k)[0]
+                  if (w >> 26) not in (0x25, 0x05): continue
+                  imm = w & 0x3ffffff
+                  if imm & 0x2000000: imm -= 0x4000000
+                  t = v + k + imm * 4
+                  if t in main and shown < 70:
+                      pc = v + k
+                      own = [i for i,(a,size,_) in enumerate(syms) if a <= pc < a + size]
+                      print('C', hit[t][:70], '<=', names[own[0]][:90] if own else 'unnamed @%08x' % pc)
+                      shown += 1
+          print('CALLS')
           for i,(a,size,_) in enumerate(syms):
-              if not 0 < size < 20000: continue
-              page = {}
-              for ins in md.disasm(read(a, size), a):
-                  m, o = ins.mnemonic, ins.op_str
-                  if m == 'adrp':
-                      r, v = o.split(', #'); page[r] = int(v, 16)
-                  elif m.startswith(('ldr','str','add')):
-                      p = o.replace('[','').replace(']','').replace('!','').split(', ')
-                      if len(p) == 3 and p[1] in page and p[2].startswith('#'):
-                          t = page[p[1]] + int(p[2][1:], 0)
-                          if t in want and shown < 20:
-                              shown += 1; print(' ', m, want[t], '<=', names[i][:100])
-                  elif m == 'bl' and int(o[1:], 16) == off and shown < 30:
-                      shown += 1; print('  calls IsMultiplayerDisabled <=', names[i][:100])
+              if a in main and re.search(r'CPedFactory::Create\w*Player|ProcessCloneCreate|HandleCloneCreate|CreatePlayer', names[i]):
+                  print('F', names[i][:120], size)
+                  seen = []
+                  for ins in md.disasm(read(a, min(size, 6000)), a):
+                      if ins.mnemonic in ('bl','b') and ins.op_str.startswith('#'):
+                          t = int(ins.op_str[1:], 16)
+                          if t in by and t != a and by[t] not in seen: seen.append(by[t])
+                  for s in seen[:30]: print('   ', s)
           print('END')
           PY
           ./v/bin/python a.py
