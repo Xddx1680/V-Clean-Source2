@@ -36,36 +36,92 @@ jobs:
               for v, o, z in loads:
                   if v <= a < v + z: return data[o+a-v:o+a-v+n]
               return b''
-          pat = re.compile(r'CPedFactory::|CloneCreate|CloneObject|CreatePlayer|CPlayerCreationDataNode|CPedCreationDataNode|CNetObjPlayer::(CNetObjPlayer|CreateNetObj|SetPlayerCreateData|SetPedCreateData)|CNetObjPed::(CreateNetObj|SetPedCreateData)|CPlayerSyncTree::')
-          hit = {a: names[i] for i,(a,_,_) in enumerate(syms) if pat.search(names[i])}
-          print('SYMS total', len(syms), 'matched', len(hit))
-          for a in sorted(hit)[:90]: print('S %08x %s' % (a, hit[a][:150]))
-          md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
-          main = [a for a,n in hit.items() if re.search(r'CPedFactory::Create|ProcessCloneCreate|HandleCloneCreate|CreateCloneObject|CreatePlayer', n)]
-          print('CALLERS')
-          shown = 0
-          for v, o, z in loads:
+          import bisect, collections
+          text = [(s['p_vaddr'], s['p_offset'], s['p_filesz']) for s in ef.iter_segments() if s['p_type']=='PT_LOAD' and s['p_flags'] & 1]
+          calls, targets = [], collections.Counter()
+          for v, o, z in text:
               for k in range(0, z - 3, 4):
                   w = struct.unpack_from('<I', data, o + k)[0]
                   if (w >> 26) not in (0x25, 0x05): continue
                   imm = w & 0x3ffffff
                   if imm & 0x2000000: imm -= 0x4000000
                   t = v + k + imm * 4
-                  if t in main and shown < 70:
-                      pc = v + k
-                      own = [i for i,(a,size,_) in enumerate(syms) if a <= pc < a + size]
-                      print('C', hit[t][:70], '<=', names[own[0]][:90] if own else 'unnamed @%08x' % pc)
-                      shown += 1
-          print('CALLS')
-          for i,(a,size,_) in enumerate(syms):
-              if a in main and re.search(r'CPedFactory::Create\w*Player|ProcessCloneCreate|HandleCloneCreate|CreatePlayer', names[i]):
-                  print('F', names[i][:120], size)
-                  seen = []
-                  for ins in md.disasm(read(a, min(size, 6000)), a):
-                      if ins.mnemonic in ('bl','b') and ins.op_str.startswith('#'):
-                          t = int(ins.op_str[1:], 16)
-                          if t in by and t != a and by[t] not in seen: seen.append(by[t])
-                  for s in seen[:30]: print('   ', s)
+                  calls.append((v + k, t, w >> 26))
+                  if (w >> 26) == 0x25: targets[t] += 1
+          rel = {}
+          def sleb(b, p):
+              r = s = 0
+              while True:
+                  c = b[p]; p += 1; r |= (c & 0x7f) << s; s += 7
+                  if not c & 0x80: return (r - (1 << s) if c & 0x40 else r), p
+          for sec in ef.iter_sections():
+              t, b = sec['sh_type'], sec.data() if sec['sh_type'] != 'SHT_NOBITS' else b''
+              print('SEC', sec.name, t, len(b)) if 'rel' in sec.name else None
+              if b[:4] == b'APS2':
+                  p = 4; count, p = sleb(b, p); off, p = sleb(b, p); add = 0; done = 0
+                  while done < count:
+                      n, p = sleb(b, p); f, p = sleb(b, p); od = info = 0
+                      if f & 2: od, p = sleb(b, p)
+                      if f & 1: info, p = sleb(b, p)
+                      if f & 8 and f & 4: d, p = sleb(b, p); add += d
+                      if not f & 8: add = 0
+                      for _ in range(n):
+                          if f & 2: off += od
+                          else: d, p = sleb(b, p); off += d
+                          if not f & 1: info, p = sleb(b, p)
+                          if f & 8 and not f & 4: d, p = sleb(b, p); add += d
+                          if info & 0xffffffff == 1027: rel[off] = add
+                      done += n
+              elif t == 'SHT_RELA':
+                  for k in range(0, len(b) - 23, 24):
+                      off, info, add = struct.unpack_from('<QQq', b, k)
+                      if info & 0xffffffff == 1027: rel[off] = add
+              elif t in ('SHT_RELR', 0x6fffff00, 'SHT_ANDROID_RELR'):
+                  base = 0
+                  for k in range(0, len(b) - 7, 8):
+                      e = struct.unpack_from('<Q', b, k)[0]
+                      if not e & 1:
+                          q = read(e, 8); rel[e] = struct.unpack('<Q', q)[0] if len(q) == 8 else 0; base = e + 8
+                      else:
+                          for i in range(63):
+                              if e >> (i + 1) & 1:
+                                  q = read(base + i * 8, 8); rel[base + i * 8] = struct.unpack('<Q', q)[0] if len(q) == 8 else 0
+                          base += 63 * 8
+          print('RELOCS', len(rel))
+          starts = sorted(set(a for a,_,_ in syms) | set(targets) | set(x for x in rel.values() if any(v <= x < v + z for v,_,z in text)))
+          def fn(pc): return starts[bisect.bisect_right(starts, pc) - 1]
+          out = collections.defaultdict(list); inn = collections.defaultdict(set)
+          for pc, t, op in calls:
+              f = fn(pc)
+              if fn(t) != f: out[f].append(t); inn[t].add(f)
+          def nm(a): return by.get(a, 'FUN_%08x' % a)[:80]
+          root = 0x1630560
+          print('CHANGE_MODEL', nm(root), 'calls:')
+          for t in dict.fromkeys(out[root]): print('  K', '%08x' % t, nm(t), 'callers', len(inn[t]))
+          print('CHANGE_MODEL callers', [nm(c) for c in inn[root]][:20])
+          def deep(a, d):
+              s = {a}
+              if d:
+                  for t in out.get(a, []):
+                      if len(inn[t]) < 60: s |= deep(t, d - 1)
+              return s
+          A = {t for t in deep(root, 2) - {root} if len(inn[t]) < 60}
+          for cls, key in (('CNetObjPlayer', 0x26d6658), ('CNetObjPed', 0x26aa878)):
+              slots = [a for a, x in rel.items() if x == key]
+              print('VTABLE', cls, 'slots holding OnUnregistered:', ['%08x' % s for s in slots])
+              for s in slots[:2]:
+                  b = s
+                  while b - 8 in rel: b -= 8
+                  k = 0
+                  while b + k * 8 in rel and k < 140:
+                      f = rel[b + k * 8]
+                      common = sorted((deep(f, 2) & A))
+                      if common: print('  V', cls, hex(k * 8), nm(f), 'shares', [(nm(c), len(inn[c])) for c in common[:5]])
+                      k += 1
+                  print('  size', k)
+          print('WHO ELSE CALLS the ped creator candidates')
+          for t in dict.fromkeys(out[root]):
+              if 1 < len(inn[t]) < 30: print('  W', nm(t), '<=', [nm(c) for c in inn[t]][:20])
           print('END')
           PY
           ./v/bin/python a.py
