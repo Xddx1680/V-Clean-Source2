@@ -59,6 +59,31 @@ jobs:
           git log -1 --format='source commit: %H %s'
           echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
+      - name: Show touch atlas and icon sizes
+        run: |
+          python3 - <<'PY'
+          import struct, glob
+          a = 'src/app/src/main/assets/'
+          for n in ('atlas.bin', 'at161.bin'):
+              with open(a + 'touch/' + n, 'rb') as f:
+                  h = f.read(0xAC + 20 * 130)
+              w, ht, c = struct.unpack_from('<3H', h, 8)
+              sides = {}
+              for i in range(min(c, 130)):
+                  x0, y0, x1, y1, used = struct.unpack_from('<4fi', h, 0xAC + 20 * i)
+                  if used and x1 > x0:
+                      sides[int(x1 - x0)] = sides.get(int(x1 - x0), 0) + 1
+              print('ATLAS', n, w, 'x', ht, 'records', c, 'cell sides', sides)
+          for d in ('touch', 'touch_light', 'touch_light4k'):
+              sizes = {}
+              for p in glob.glob(a + d + '/*.png'):
+                  with open(p, 'rb') as f:
+                      b = f.read(24)
+                  key = '%dx%d' % struct.unpack('>2I', b[16:24])
+                  sizes[key] = sizes.get(key, 0) + 1
+              print('ICONS', d, sizes)
+          PY
+
       - name: Set up JDK
         uses: actions/setup-java@v4
         with:
