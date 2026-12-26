@@ -85,12 +85,23 @@ jobs:
           gradle-version: "9.8.1"
           build-root-directory: src
 
-      - name: Start the co-op relay with its own setup script (real broker test)
+      - name: Set up Node for the co-op relay test
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Start the co-op relay Worker locally (real relay test)
         working-directory: src
         run: |
-          if [ -f relay/setup-relay.sh ]; then
-            sudo sh relay/setup-relay.sh
-            echo "VL_RELAY_TEST=127.0.0.1:1883" >> "$GITHUB_ENV"
+          if [ -f relay/worker/wrangler.jsonc ]; then
+            cd relay/worker
+            WRANGLER_SEND_METRICS=false nohup npx --yes wrangler@4 dev --ip 127.0.0.1 --port 8787 > "$RUNNER_TEMP/relay.log" 2>&1 &
+            for i in $(seq 1 90); do
+              curl -s -o /dev/null http://127.0.0.1:8787/ && break
+              sleep 2
+            done
+            curl -s -o /dev/null http://127.0.0.1:8787/ || { cat "$RUNNER_TEMP/relay.log"; exit 1; }
+            echo "VL_RELAY_TEST=ws://127.0.0.1:8787" >> "$GITHUB_ENV"
           fi
 
       - name: Restore the fixed signing key
@@ -115,7 +126,7 @@ jobs:
 
       - name: Show relay connections
         if: always()
-        run: sudo grep -E 'New client connected|disconnected|rror' /var/log/mosquitto/mosquitto.log | tail -n 30 || true
+        run: tail -n 30 "$RUNNER_TEMP/relay.log" || true
 
       - name: Summarize failed unit tests
         if: failure()
