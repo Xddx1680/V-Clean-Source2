@@ -190,6 +190,11 @@ jobs:
           for a in adds[:1]: dump(a, 'AddRemotePlayer')
           dump(0x1530164, 'first player')
           dump(0x25cedec, 'clone player', 260)
+          for a, z, _ in syms:
+              if re.search(r'CreateGuid|GetGuidFromBase|GetScriptGuid|GetGUIDFromEntity|GetPedIndex', by[a]):
+                  print('GUID', '%08x' % a, z, by[a], read(a, 16).hex(), 'callers', len(inn.get(a, [])))
+          getped = [a for a,_,_ in syms if by[a].startswith('player_commands::CommandGetPlayerPed(')]
+          for a in getped[:1]: dump(a, 'GetPlayerPed', 90)
           print('END')
           PY
           ./v/bin/python a.py
