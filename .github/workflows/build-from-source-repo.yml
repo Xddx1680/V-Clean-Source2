@@ -204,3 +204,12 @@ jobs:
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TITLE" --notes-file out/notes.txt
           echo "Release assets now:"
           gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.name) \(.size) bytes"'
+
+      # After the publish, so a failing test turns the run red without holding the APK back.
+      - name: Run the co-op C++ test
+        working-directory: src
+        run: |
+          if [ -f app/src/main/cpp/coop_core_test.cpp ]; then
+            g++ -std=c++17 -Wall app/src/main/cpp/coop_core_test.cpp -o "$RUNNER_TEMP/coop_test"
+            "$RUNNER_TEMP/coop_test"
+          fi
