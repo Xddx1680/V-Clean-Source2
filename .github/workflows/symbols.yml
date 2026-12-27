@@ -95,7 +95,9 @@ jobs:
               f = fn(pc)
               if fn(t) != f: out[f].append(t); inn[t].add(f)
           def nm(a): return by.get(a, 'FUN_%08x' % a)[:80]
-          root = 0x1630560
+          root = 0x1630560 - 0x100000
+          for n in ('player_commands::CommandChangePlayerModel', 'CNetObjPlayer::OnUnregistered', 'CNetObjPed::OnUnregistered'):
+              print('BASE', n, ['%08x' % a for a,_,_ in syms if by[a].startswith(n + '(')])
           print('CHANGE_MODEL', nm(root), 'calls:')
           for t in dict.fromkeys(out[root]): print('  K', '%08x' % t, nm(t), 'callers', len(inn[t]))
           print('CHANGE_MODEL callers', [nm(c) for c in inn[root]][:20])
@@ -106,7 +108,7 @@ jobs:
                       if len(inn[t]) < 60: s |= deep(t, d - 1)
               return s
           A = {t for t in deep(root, 2) - {root} if len(inn[t]) < 60}
-          for cls, key in (('CNetObjPlayer', 0x26d6658), ('CNetObjPed', 0x26aa878)):
+          for cls, key in (('CNetObjPlayer', 0x26d6658 - 0x100000), ('CNetObjPed', 0x26aa878 - 0x100000)):
               slots = [a for a, x in rel.items() if x == key]
               print('VTABLE', cls, 'slots holding OnUnregistered:', ['%08x' % s for s in slots])
               for s in slots[:2]:
