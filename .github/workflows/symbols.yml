@@ -188,6 +188,8 @@ jobs:
           adds = [a for a,_,_ in syms if 'CNetworkPlayerMgr::AddRemotePlayer(' in by[a]]
           print('ADD', ['%08x' % a for a in adds])
           for a in adds[:1]: dump(a, 'AddRemotePlayer')
+          dump(0x1530164, 'first player')
+          dump(0x25cedec, 'clone player', 260)
           print('END')
           PY
           ./v/bin/python a.py
