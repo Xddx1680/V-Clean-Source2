@@ -153,6 +153,29 @@ jobs:
               print('FACTORY slot', hex(off), 'users', len(fac[off]))
               for f in sorted(fac[off])[:(60 if off == 0x30 else 25)]:
                   print('  F', nm(f), where(f), 'called by', [(nm(c), where(c)[:1]) for c in list(inn[f])[:6]])
+          for v, o, z in text:
+              page = {}
+              for k in range(0, z - 3, 4):
+                  w = struct.unpack_from('<I', data, o + k)[0]; pc = v + k; rd = w & 31; rn = (w >> 5) & 31
+                  if (w & 0x9f000000) == 0x90000000:
+                      imm = ((w >> 29) & 3) | (((w >> 5) & 0x7ffff) << 2)
+                      if imm & 0x100000: imm -= 0x200000
+                      page[rd] = (pc & ~0xfff) + (imm << 12)
+                  elif (w & 0xffc00000) == 0xf9000000 and page.get(rn, -1) + ((w >> 10) & 0xfff) * 8 == G:
+                      f = fn(pc); print('STORE factory in', nm(f))
+                      reg = {}
+                      for ins in md.disasm(read(f, 1600), f):
+                          op = ins.op_str.split(', ')
+                          if ins.mnemonic == 'adrp': reg[op[0]] = int(op[1][1:], 16)
+                          elif ins.mnemonic in ('add', 'ldr') and len(op) == 3:
+                              src = op[1].strip('[')
+                              if src in reg and op[2].startswith('#'):
+                                  t = reg[src] + int(op[2].strip(']!')[1:], 0)
+                                  if ins.mnemonic == 'ldr': t = rel.get(t, 0)
+                                  for b in (t, t + 16):
+                                      if b + 0x30 in rel and b in rel: print('  VT %08x' % b, 'x10', nm(rel.get(b + 0x10, 0)), 'x30', nm(rel.get(b + 0x30, 0)), 'x38', nm(rel.get(b + 0x38, 0)))
+          for a in (0x1530560, 0x113deb8, 0x1530060, 0x25cedec):
+              print('BYTES %08x' % a, read(a, 16).hex())
           print('END')
           PY
           ./v/bin/python a.py
