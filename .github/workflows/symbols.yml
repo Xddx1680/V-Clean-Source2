@@ -124,6 +124,35 @@ jobs:
           print('WHO ELSE CALLS the ped creator candidates')
           for t in dict.fromkeys(out[root]):
               if 1 < len(inn[t]) < 30: print('  W', nm(t), '<=', [nm(c) for c in inn[t]][:20])
+          G = 0x37c3140 - 0x100000
+          fac = collections.defaultdict(set)
+          for v, o, z in text:
+              page = {}; live = {}
+              for k in range(0, z - 3, 4):
+                  w = struct.unpack_from('<I', data, o + k)[0]; pc = v + k; rd = w & 31; rn = (w >> 5) & 31
+                  if (w & 0x9f000000) == 0x90000000:
+                      imm = ((w >> 29) & 3) | (((w >> 5) & 0x7ffff) << 2)
+                      if imm & 0x100000: imm -= 0x200000
+                      page[rd] = (pc & ~0xfff) + (imm << 12)
+                  elif (w & 0xffc00000) == 0xf9400000:
+                      off = ((w >> 10) & 0xfff) * 8
+                      if page.get(rn, -1) + off == G: live[fn(pc)] = pc
+                      elif off in (0x10, 0x30) and fn(pc) in live and pc - live[fn(pc)] < 120: fac[off].add(fn(pc))
+                      page.pop(rd, None)
+          slot = collections.defaultdict(list)
+          for a, x in rel.items(): slot[x].append(a)
+          def where(f):
+              r = []
+              for s in slot.get(f, [])[:3]:
+                  b = s
+                  while b - 8 in rel: b -= 8
+                  tag = [c for c, key in (('CNetObjPlayer', 0x25d6658), ('CNetObjPed', 0x25aa878)) if any(rel.get(b + i * 8) == key for i in range(140))]
+                  r.append('vt@%08x+0x%x %s' % (b, s - b, tag[0] if tag else ''))
+              return r
+          for off in (0x30, 0x10):
+              print('FACTORY slot', hex(off), 'users', len(fac[off]))
+              for f in sorted(fac[off])[:(60 if off == 0x30 else 25)]:
+                  print('  F', nm(f), where(f), 'called by', [(nm(c), where(c)[:1]) for c in list(inn[f])[:6]])
           print('END')
           PY
           ./v/bin/python a.py
