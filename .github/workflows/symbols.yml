@@ -56,10 +56,15 @@ jobs:
               show(a, 24)
           for i, (a, z, m) in enumerate(syms):
               d = names[i]
-              if d.startswith(('CWeaponDamage::', 'CPedDamageCalculator::ApplyDamageAndComputeResponse', 'weapon_commands::CommandApplyDamageToPed', 'ped_commands::CommandApplyDamageToPed', 'CEventDamage::CEventDamage', 'CWeaponDamageEvent::Trigger', 'CWeaponDamageEvent::Decide')) or 'ApplyDamageToPed' in d or 'PedDamageEvent' in d:
-                  print('SYM %08x 0x%x %s | %s' % (a, z, m, d[:200]))
-          wanted = {a for i, (a, _, _) in enumerate(syms) if names[i].startswith('CWeaponDamage::') and 'Ped' in names[i].split('(')[0]}
+              args = d.split('(', 1)[1] if '(' in d else ''
+              if ('CWeapon const*' in args and 'fwFlags' in args) or ('Damage' in d.split('(')[0] and 'Ped' in d.split('(')[0]) or d.startswith(('CPedDamageCalculator::', 'CWeaponDamage', 'CEventDamage::CEventDamage')):
+                  print('SYM %08x 0x%x %s | %s' % (a, z, m, d[:260]))
+          wanted = {a for i, (a, _, _) in enumerate(syms) if 'CWeapon const*' in names[i] and 'fwFlags' in names[i] and 'CPed*' in names[i]}
           wanted |= {a for a, _, _, _ in found}
+          for a in sorted(wanted):
+              i = addr.index(a)
+              print('HEAD', names[i][:200])
+              show(a, 8)
           calls = []
           for v, o, z, f in loads:
               if not f & 1: continue
