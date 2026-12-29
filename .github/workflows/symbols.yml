@@ -54,7 +54,12 @@ jobs:
               print('  MANGLED', m)
               print('  NAME', d)
               show(a, 24)
-          wanted = {a for a, _, _, _ in found}
+          for i, (a, z, m) in enumerate(syms):
+              d = names[i]
+              if d.startswith(('CWeaponDamage::', 'CPedDamageCalculator::ApplyDamageAndComputeResponse', 'weapon_commands::CommandApplyDamageToPed', 'ped_commands::CommandApplyDamageToPed', 'CEventDamage::CEventDamage', 'CWeaponDamageEvent::Trigger', 'CWeaponDamageEvent::Decide')) or 'ApplyDamageToPed' in d or 'PedDamageEvent' in d:
+                  print('SYM %08x 0x%x %s | %s' % (a, z, m, d[:200]))
+          wanted = {a for i, (a, _, _) in enumerate(syms) if names[i].startswith('CWeaponDamage::') and 'Ped' in names[i].split('(')[0]}
+          wanted |= {a for a, _, _, _ in found}
           calls = []
           for v, o, z, f in loads:
               if not f & 1: continue
@@ -66,8 +71,8 @@ jobs:
                   t = v + k + imm * 4
                   if t in wanted: calls.append(v + k)
           print('CALLERS', len(calls))
-          for c in calls[:40]: print('  C %08x %s' % (c, holder(c)[:140]))
-          for c in [c for c in calls if 'CommandApplyDamageToPed' in holder(c)][:2]:
+          for c in calls[:60]: print('  C %08x %s' % (c, holder(c)[:140]))
+          for c in [c for c in calls if 'ApplyDamageToPed' in holder(c)][:2]:
               print('CALL SITE', holder(c)[:100])
               show(c - 30 * 4, 34)
           print('END')
