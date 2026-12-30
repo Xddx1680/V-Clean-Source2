@@ -1,0 +1,48 @@
+name: Thai pack
+
+# Takes the Thai files out of the mod zip (release v1) and commits them to app/src/main/assets/thai.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+            app/src/main/assets/engine
+            app/src/main/assets/thai
+
+      - name: Download the mod zip and extract the .rpf files
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          gh release download v1 --repo tanakorn1680/V-Clean-Source --pattern default.zip
+          7z x default.zip -ofiles '*.rpf' -r
+          rm default.zip
+
+      - name: Make the pack
+        run: python3 src/tools/thai/make_pack.py files src/app/src/main/assets/thai src/app/src/main/assets/engine/e173.bin src/app/src/main/assets/engine/e161.bin
+
+      - name: Commit and push
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/thai
+          git diff --cached --stat
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Assets: Thai files of the mod (language archive and two fonts)"
+            git pull --rebase origin feature/thai-text
+            git push origin HEAD:feature/thai-text
+          fi
