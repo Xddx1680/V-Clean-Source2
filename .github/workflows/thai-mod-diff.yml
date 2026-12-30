@@ -1,0 +1,47 @@
+name: Thai mod diff
+
+# Downloads the mod zip of tanakorn1680/V-Clean-Source (release v1) and lists / compares its .rpf files.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch of the source repo that holds tools/thai/rpf_diff.py"
+        required: false
+        default: "feature/thai-text"
+
+jobs:
+  diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ github.event.inputs.ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+            app/src/main/assets/engine
+
+      - name: Download the mod zip
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+        run: gh release download v1 --repo tanakorn1680/V-Clean-Source --pattern default.zip
+
+      - name: List and extract the .rpf files
+        run: |
+          7z l default.zip
+          7z x default.zip -ofiles '*.rpf' -r
+          rm default.zip
+
+      - name: Compare
+        run: |
+          set -o pipefail
+          python3 src/tools/thai/rpf_diff.py files src/app/src/main/assets/engine/e173.bin src/app/src/main/assets/engine/e161.bin | tee thai-mod-report.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thai-mod-report
+          path: thai-mod-report.txt
+          retention-days: 14
