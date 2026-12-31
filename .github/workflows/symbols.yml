@@ -82,6 +82,17 @@ jobs:
               return found
           def show(a, b):
               for i in md.disasm(read(a, b - a), a): print('%x %s %s' % (i.address, i.mnemonic, i.op_str))
+          print('=== VTABLE OnFoot data')
+          for where, add in sorted(rel.items()):
+              if add == 0x26280b0:
+                  for k in range(-8, 4):
+                      a = where + 8 * k
+                      f = q(a)
+                      print('slot %x (%+d from GetName) = %x' % (a, k, f))
+                      if 0x100000 < f < 0x3100000: show(f, f + 24)
+          print('=== COLLIDER CHAIN')
+          show(0x25f0a50, 0x25f0b30)
+          raise SystemExit
           print('=== UPDATEBLENDERDATA')
           page = {}
           objs = []
