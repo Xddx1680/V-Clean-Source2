@@ -56,8 +56,54 @@ jobs:
             strings -n 4 $f | grep -iE 'mods|\.rpf|libgtav|libg161|hook|redirect|/update|%s/' | head -80
           } | tee engine-io-report.txt
 
+      - name: Callers (which syscall numbers, which functions read)
+        run: |
+          cat > callers.py << 'EOF'
+          import re, subprocess, sys, collections
+          NR = {'56': 'openat', '57': 'close', '62': 'lseek', '63': 'read', '64': 'write', '65': 'readv', '67': 'pread64',
+                '69': 'preadv', '79': 'fstatat', '80': 'fstat', '98': 'futex', '178': 'gettid', '222': 'mmap', '278': 'getrandom'}
+          IO = {'read', '__read_chk', '__pread_chk', 'lseek', 'fread', 'fseek', 'open', '__open_2', 'fopen'}
+          dis = subprocess.Popen(['aarch64-linux-gnu-objdump', '-d', '-C', '--no-show-raw-insn', sys.argv[1]],
+                                 stdout=subprocess.PIPE, text=True)
+          head = re.compile(r'^[0-9a-f]+ <(.*)>:$')
+          setw0 = re.compile(r'\smov\s+[wx]0, #0x([0-9a-f]+)|\smov\s+[wx]0, #([0-9]+)')
+          call = re.compile(r'\s(?:bl|b)\s+[0-9a-f]+ <([A-Za-z0-9_]+)@plt>')
+          func, last = '?', None
+          numbers = collections.Counter()
+          users = collections.defaultdict(set)
+          for line in dis.stdout:
+              m = head.match(line.rstrip())
+              if m:
+                  func, last = m.group(1), None
+                  continue
+              m = setw0.search(line)
+              if m:
+                  last = str(int(m.group(1), 16)) if m.group(1) else m.group(2)
+                  continue
+              m = call.search(line)
+              if not m:
+                  continue
+              name = m.group(1)
+              if name == 'syscall':
+                  key = NR.get(last, 'nr ' + str(last))
+                  numbers[key] += 1
+                  if key not in ('futex', 'gettid'):
+                      users['syscall ' + key].add(func)
+              elif name in IO:
+                  users[name].add(func)
+              last = None
+          print('syscall numbers:', numbers.most_common())
+          for name in sorted(users):
+              print('== ' + name + ' (' + str(len(users[name])) + ' functions)')
+              for f in sorted(users[name])[:25]:
+                  print('   ' + f[:160])
+          EOF
+          python3 callers.py src/app/src/main/assets/engine/e173.bin | tee callers.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: engine-io-report
-          path: engine-io-report.txt
+          path: |
+            engine-io-report.txt
+            callers.txt
           retention-days: 14
