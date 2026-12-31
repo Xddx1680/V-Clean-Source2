@@ -1,0 +1,116 @@
+name: Thai review import
+
+# Checks done/001-129.tsv of Xddx1680/V-Clean-Thai-Review (review-work) against the todo files and keys.tsv, merges
+# the accepted lines on feature/thai-text, then copies only the Thai text files to feature/coop-room. No APK build.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Xddx1680/V-Clean-Thai-Review
+          ref: review-work
+          token: ${{ secrets.THAI_REVIEW_TOKEN || secrets.SOURCE_REPO_TOKEN }}
+          path: review
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          fetch-depth: 0
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+
+      - name: Check the TSV files
+        run: |
+          cat > /tmp/check.py <<'EOF'
+          import collections, os, re, sys
+          TOKEN = re.compile(r"~[^~]*~|<[^<>]*>|%(?:\d+\$)?[sdif]|\{\d+\}")
+          out = 'src/tools/thai/review/done'
+          os.makedirs(out, exist_ok=True)
+          seen, count = set(), collections.Counter()
+          for n in range(1, 130):
+              name = '%03d.tsv' % n
+              english = {}
+              for line in open('src/tools/thai/review/todo/' + name, encoding='utf-8').read().split('\n'):
+                  if line:
+                      cells = line.split('\t')
+                      english[cells[0]] = cells[2]
+              good = []
+              for line in open('review/done/' + name, encoding='utf-8-sig').read().split('\n'):
+                  line = line.rstrip('\r')
+                  if not line.strip():
+                      continue
+                  cells = line.split('\t')
+                  if len(cells) != 2 or not cells[1].strip():
+                      why = 'format'
+                  elif cells[0] not in english:
+                      why = 'id not in this file'
+                  elif cells[0] in seen:
+                      why = 'duplicate id'
+                  elif sorted(TOKEN.findall(english[cells[0]])) != sorted(TOKEN.findall(cells[1])):
+                      why = 'tokens differ'
+                  else:
+                      seen.add(cells[0])
+                      good.append(line)
+                      count['ok'] += 1
+                      continue
+                  count[why] += 1
+                  print('REJECT %s %s: %s' % (name, cells[0][:12], why))
+              open(os.path.join(out, name), 'w', encoding='utf-8', newline='\n').write(''.join(x + '\n' for x in good))
+          print('REPORT check:', dict(count))
+          EOF
+          python3 /tmp/check.py
+          echo "REVIEW $(git -C review rev-parse HEAD)"
+
+      - name: Merge into feature/thai-text
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 tools/thai/review.py apply .
+          python3 tools/thai/add_extra.py .
+          git add app/src/main/assets/thai/text.zip tools/thai/extra tools/thai/machine.zip tools/thai/review/done
+          if git diff --cached --quiet; then
+            echo "thai-text: no changes"
+          else
+            git commit -q -m "Thai: reviewed translations (done/001-129) in text.zip"
+            git push origin HEAD:feature/thai-text
+          fi
+          echo "THAI $(git rev-parse HEAD)"
+
+      - name: Copy the Thai files to feature/coop-room
+        working-directory: src
+        run: |
+          set -euo pipefail
+          thai=$(git rev-parse HEAD)
+          git fetch -q origin feature/coop-room
+          git checkout -q -B coop origin/feature/coop-room
+          echo "BEFORE $(git rev-parse HEAD)"
+          paths="app/src/main/assets/thai/text.zip tools/thai/extra tools/thai/machine.zip tools/thai/add_extra.py tools/thai/review.py tools/thai/review/README.md tools/thai/review/keys.tsv tools/thai/review/done"
+          # A file that coop-room holds must be a version that feature/thai-text had, so no coop work is lost.
+          for f in $(git ls-tree -r --name-only HEAD -- $paths); do
+            mine=$(git rev-parse HEAD:"$f")
+            found=0
+            for c in $(git rev-list "$thai" -- "$f"); do
+              if [ "$(git rev-parse -q --verify "$c:$f" || true)" = "$mine" ]; then found=1; break; fi
+            done
+            if [ "$found" = 0 ]; then echo "STOP coop-room has its own version of $f"; exit 1; fi
+          done
+          git checkout "$thai" -- $paths
+          git diff --cached --stat | tail -n 15 | sed 's/^/STAT /'
+          if git diff --cached --quiet; then
+            echo "coop-room: no changes"
+          else
+            git commit -q -m "Thai: reviewed translations (done/001-129) from feature/thai-text"
+            git push origin HEAD:feature/coop-room
+          fi
+          echo "AFTER $(git rev-parse HEAD)"
