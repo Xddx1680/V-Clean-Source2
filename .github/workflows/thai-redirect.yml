@@ -1,0 +1,28 @@
+name: Thai redirect check
+
+# Read-only: the path rewrite of libopeniv.so (which opens go to mods/). Builds no APK.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            app/src/main/jniLibs/arm64-v8a
+      - name: Disassemble redirect_path
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
+          f=src/app/src/main/jniLibs/arm64-v8a/libopeniv.so
+          P=aarch64-linux-gnu
+          echo "--- rodata"
+          $P-readelf -p .rodata $f
+          echo "--- redirect_path"
+          $P-objdump -d -C --no-show-raw-insn $f | awk '/^[0-9a-f]+ <.*redirect_path.*>:$/{p=1} p{print} p&&/^$/{exit}'
