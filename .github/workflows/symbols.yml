@@ -150,15 +150,34 @@ jobs:
                       t = v + 4 * i + 4 * imm
                       if t in targets: out.append((v + 4 * i, t))
               return out
-          ctor = start(0x1c2b3f4)
-          print('=== CTOR %x' % ctor)
-          show(ctor, (0x1c2b3b0 - ctor) // 4)
-          sites = callers({ctor})
-          print('=== CALLERS')
-          for at, t in sites: print('%x start %x' % (at, start(at)))
-          for at, t in sites[:5]:
-              print('=== SITE %x -> %x' % (at, t))
-              show(at - 4 * 60, 100)
+          print('=== EVCTOR')
+          show(0xd07640, 70)
+          print('=== NEW')
+          show(0xcd9000, 24)
+          print('=== ADD')
+          show(0xcd4668, 30)
+          print('=== AFTER')
+          show(0x1440c54, 20)
+          print('=== DTORS')
+          words = memoryview(data)
+          for a in range(0x1440c54, 0x1443000, 4):
+              x = int.from_bytes(read(a, 4), 'little')
+              if x == 0x910983e0:
+                  print('--- at %x' % a)
+                  show(a - 8, 6)
+          print('=== EVVT')
+          page = {}
+          for ins in md.disasm(read(0xd07640, 280), 0xd07640):
+              if ins.mnemonic == 'adrp':
+                  r, imm = ins.op_str.split(', '); page[r] = int(imm[1:], 16)
+              m = re.match(r'(x\d+), (x\d+), #(0x[0-9a-f]+)$', ins.op_str) if ins.mnemonic == 'add' else None
+              if m and m.group(2) in page:
+                  t = page[m.group(2)] + int(m.group(3), 0)
+                  if rel.get(t):
+                      print('table %x' % t)
+                      for i in range(4):
+                          print('  slot %d %x' % (i, rel.get(t + 8 * i, 0)))
+                          if rel.get(t + 8 * i): show(rel[t + 8 * i], 14)
           print('END')
           PY
           ./v/bin/python a.py
