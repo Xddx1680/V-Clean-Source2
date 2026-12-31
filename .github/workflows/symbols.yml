@@ -49,9 +49,34 @@ jobs:
                   print('%x %d %s' % (s[0], s[1], n[:110]))
           rel = {}
           for sec in ef.iter_sections():
-              if sec['sh_type'] == 'SHT_RELA':
-                  for r in sec.iter_relocations():
-                      if r['r_info_type'] == 1027: rel[r['r_offset']] = r['r_addend']
+              raw = data[sec['sh_offset']:sec['sh_offset'] + sec['sh_size']] if sec['sh_type'] != 'SHT_NOBITS' else b''
+              print('section %s %s %d %s' % (sec.name, sec['sh_type'], len(raw), raw[:4]))
+              if raw[:4] == b'APS2':
+                  pos = [4]
+                  def sleb():
+                      r = s = 0
+                      while True:
+                          b = raw[pos[0]]; pos[0] += 1
+                          r |= (b & 0x7f) << s; s += 7
+                          if not b & 0x80:
+                              return r - (1 << s) if b & 0x40 else r
+                  left = sleb(); off = sleb(); add = 0; info = 0
+                  while left > 0:
+                      size = sleb(); flags = sleb()
+                      delta = sleb() if flags & 2 else 0
+                      if flags & 1: info = sleb()
+                      if flags & 8 and flags & 4: add += sleb()
+                      if not flags & 8: add = 0
+                      for _ in range(size):
+                          off += delta if flags & 2 else sleb()
+                          if not flags & 1: info = sleb()
+                          if flags & 8 and not flags & 4: add += sleb()
+                          if info & 0xffffffff == 1027: rel[off] = add
+                      left -= size
+          for v, o, z, f in loads:
+              if f & 1: continue
+              for i, value in enumerate(memoryview(data)[o:o + z - z % 8].cast('Q')):
+                  if 0x200000 < value < 0x4000000 and v + 8 * i not in rel: rel[v + 8 * i] = value
           print('=== RELOCS %d' % len(rel))
           code = [(v, memoryview(data)[o:o + z - z % 4].cast('I')) for v, o, z, f in loads if f & 1]
           # virtual tables holding CTaskNMBrace::HasBalanceFailed
