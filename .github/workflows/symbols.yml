@@ -17,7 +17,7 @@ jobs:
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           sparse-checkout: |
             app/src/main/assets/engine
-      - name: NM brace, balance and ragdoll impact, as e173 does it
+      - name: NM brace task from its vtable, as e173 has it
         run: |
           python3 -m venv v && ./v/bin/pip -q install capstone==5.0.3 pyelftools==0.31
           cat > a.py <<'PY'
@@ -42,7 +42,59 @@ jobs:
               return b''
           def holder(a):
               i = bisect.bisect_right(addr, a) - 1
-              return '%s+0x%x' % (names[i][:110], a - addr[i])
+              return '%s+0x%x' % (names[i][:80], a - addr[i])
+          print('=== SYMBOLS')
+          for s, n in zip(syms, names):
+              if re.search(r'NMBrace|NMBalance|Switch2NM|CollisionEventScanner|RagdollImpact|CPedIntelligence.*AddEvent|CEventGroup.*Add', n):
+                  print('%x %d %s' % (s[0], s[1], n[:110]))
+          rel = {}
+          for sec in ef.iter_sections():
+              if sec['sh_type'] == 'SHT_RELA':
+                  for r in sec.iter_relocations():
+                      if r['r_info_type'] == 1027: rel[r['r_offset']] = r['r_addend']
+          print('=== RELOCS %d' % len(rel))
+          code = [(v, memoryview(data)[o:o + z - z % 4].cast('I')) for v, o, z, f in loads if f & 1]
+          # virtual tables holding CTaskNMBrace::HasBalanceFailed
+          tables = []
+          for slot, to in rel.items():
+              if to != 0x1cc83dc: continue
+              a = slot
+              while a - 8 in rel and rel.get(a - 8) is not None and read(rel[a - 8], 4): 
+                  prev = rel[a - 8]
+                  if not any(v <= prev < v + len(w) * 4 for v, w in code): break
+                  a -= 8
+              tables.append(a)
+              print('=== VTABLE first slot %x, HasBalanceFailed at slot %d' % (a, (slot - a) // 8))
+              for i in range(0, 60):
+                  if a + 8 * i in rel: print('  slot %d %x %s' % (i, rel[a + 8 * i], holder(rel[a + 8 * i])))
+          # who builds the address of those tables (constructors and destructors)
+          refs = []
+          for v, w in code:
+              pages = {}
+              for i, x in enumerate(w):
+                  at = v + 4 * i
+                  if x & 0x9f000000 == 0x90000000:
+                      imm = (((x >> 5) & 0x7ffff) << 2) | ((x >> 29) & 3)
+                      if imm & 0x100000: imm -= 0x200000
+                      pages[x & 31] = (at, (at & ~0xfff) + (imm << 12))
+                  elif x & 0xffc00000 == 0x91000000:
+                      rn = (x >> 5) & 31
+                      if rn in pages and at - pages[rn][0] < 64 and pages[rn][1] + ((x >> 10) & 0xfff) in tables:
+                          refs.append(at)
+                  elif x & 0xffc00000 == 0xf9400000:
+                      rn = (x >> 5) & 31
+                      if rn in pages and at - pages[rn][0] < 64:
+                          got = pages[rn][1] + 8 * ((x >> 10) & 0xfff)
+                          if rel.get(got) in tables or (rel.get(got) or 0) + 0x10 in tables: refs.append(at)
+          def start(a):
+              b = a
+              while a - b < 0x400:
+                  x = int.from_bytes(read(b, 4), 'little')
+                  if x & 0xffc07fff == 0xa9807bfd or x & 0xff8003ff == 0xd10003ff:
+                      p = int.from_bytes(read(b - 4, 4), 'little')
+                      if p == 0xd65f03c0 or p & 0xfc000000 == 0x14000000 or p == 0: return b
+                  b -= 4
+              return a - 0x80
           def show(a, n):
               pages = {}
               for ins in md.disasm(read(a, n * 4), a):
@@ -58,42 +110,27 @@ jobs:
                       m = re.match(r'\w+, (x\d+), #(0x[0-9a-f]+|\d+)$', ops) if ins.mnemonic == 'add' else re.match(r'\w+, \[(x\d+), #(0x[0-9a-f]+|\d+)\]$', ops)
                       if m and m.group(1) in pages: extra = ' ; data ' + holder(pages[m.group(1)] + int(m.group(2), 0))
                   print('%x %s %s%s' % (ins.address, ins.mnemonic, ops, extra))
-          want = re.compile(r'^(CTaskNMBrace::|CTaskNMBalance::(CTaskNMBalance|CreateQueriableState)|CClonedNM(Brace|Balance)Info::|CEventSwitch2NM::CEventSwitch2NM|CEventSwitch2NM::~|CPedIntelligence::AddEvent|CTaskNMControl::CTaskNMControl)|ProcessRagdollImpact')
-          print('=== SYMBOLS')
-          hits = [(s[0], s[1], s[2], n) for s, n in zip(syms, names) if want.search(n)]
-          seen = set()
-          for a, z, m, n in hits:
-              if (a, m) in seen: continue
-              seen.add((a, m))
-              print('%x %d %s | %s' % (a, z, m, n[:120]))
+          funcs = sorted(set(start(a) for a in refs))
+          print('=== BUILDERS ' + ' '.join('%x' % f for f in funcs))
+          def callers(targets):
+              out = []
+              for v, w in code:
+                  for i, x in enumerate(w):
+                      if x & 0x7c000000 != 0x14000000: continue
+                      imm = x & 0x3ffffff
+                      if imm & 0x2000000: imm -= 0x4000000
+                      t = v + 4 * i + 4 * imm
+                      if t in targets: out.append((v + 4 * i, t))
+              return out
+          for f in funcs:
+              print('=== FN %x %s' % (f, holder(f)))
+              show(f, 60)
+          sites = callers(set(funcs))
           print('=== CALLERS')
-          targets = {a: n for a, z, m, n in hits if re.search(r'CTaskNMBrace::CTaskNMBrace\(|CTaskNMBalance::CTaskNMBalance\(|ProcessRagdollImpact', n)}
-          sites = []
-          for v, o, size, flags in loads:
-              if not flags & 1: continue
-              words = memoryview(data)[o:o + size - size % 4].cast('I')
-              for i, w in enumerate(words):
-                  if w & 0x7C000000 != 0x14000000: continue
-                  imm = w & 0x3ffffff
-                  if imm & 0x2000000: imm -= 0x4000000
-                  t = v + 4 * i + 4 * imm
-                  if t in targets:
-                      sites.append((v + 4 * i, t))
-                      print('%x %s -> %s' % (v + 4 * i, holder(v + 4 * i), targets[t][:70]))
-          def whole(pattern, most):
-              done = set()
-              for a, z, m, n in hits:
-                  if a in done or not re.search(pattern, n): continue
-                  done.add(a)
-                  print('=== FN %x %d %s' % (a, z, n[:110]))
-                  show(a, min(z // 4, most))
-          whole(r'CClonedNMBraceInfo::CreateCloneFSMTask|CTaskNMBrace::CreateQueriableState|CEventSwitch2NM::CEventSwitch2NM', 90)
-          whole(r'CTaskNMBrace::CTaskNMBrace\(', 70)
-          whole(r'ProcessRagdollImpact', 140)
-          for at, t in sites:
-              if 'CTaskNMBrace::CTaskNMBrace' in targets[t] and 'Cloned' not in holder(at):
-                  print('=== SITE %x %s' % (at, holder(at)))
-                  show(at - 4 * 50, 80)
+          for at, t in sites: print('%x %s -> %x' % (at, holder(at), t))
+          for at, t in sites[:6]:
+              print('=== SITE %x -> %x' % (at, t))
+              show(at - 4 * 45, 85)
           print('END')
           PY
           ./v/bin/python a.py
