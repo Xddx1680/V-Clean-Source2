@@ -41,7 +41,7 @@ jobs:
       - name: Model
         run: |
           pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
-          pip install -q ctranslate2==4.5.0 transformers==4.46.3 sentencepiece "numpy<2"
+          pip install -q ctranslate2==4.6.0 transformers==4.46.3 sentencepiece "numpy<2"
           ct2-transformers-converter --model facebook/nllb-200-distilled-600M --output_dir model --quantization int8
 
       - name: Translate
