@@ -1,0 +1,99 @@
+name: Thai machine translation
+
+# NLLB-200 over every English text left in the Thai mod; commits text.zip to feature/thai-text. No APK build.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: thai-lang-dump
+          run-id: 52897936795
+          github-token: ${{ github.token }}
+          path: dump
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Model
+        run: |
+          pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q ctranslate2==4.5.0 transformers==4.46.3 sentencepiece "numpy<2"
+          ct2-transformers-converter --model facebook/nllb-200-distilled-600M --output_dir model --quantization int8
+
+      - name: Translate
+        run: python3 src/tools/thai/translate.py shard src dump model ${{ matrix.part }} 16 part-${{ matrix.part }}.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thai-part-${{ matrix.part }}
+          path: part-${{ matrix.part }}.json
+          retention-days: 3
+
+  merge:
+    needs: translate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+            app/src/main/assets/thai
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: thai-lang-dump
+          run-id: 52897936795
+          github-token: ${{ github.token }}
+          path: dump
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: thai-part-*
+          path: parts
+
+      - name: Merge
+        run: python3 src/tools/thai/translate.py merge src dump parts
+
+      - name: Commit and push
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tools/thai/machine.zip app/src/main/assets/thai/text.zip
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Assets: machine translated Thai texts in text.zip"
+            git pull --rebase origin feature/thai-text
+            git push origin HEAD:feature/thai-text
+          fi
+          git log -1 --format='head: %H'
