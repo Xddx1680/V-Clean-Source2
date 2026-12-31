@@ -111,15 +111,18 @@ jobs:
                       if rn in pages and at - pages[rn][0] < 64:
                           got = pages[rn][1] + 8 * ((x >> 10) & 0xfff)
                           if rel.get(got) in tables or (rel.get(got) or 0) + 0x10 in tables: refs.append(at)
+          def prologue(x):
+              if x & 0xffc003e0 == 0xa98003e0 and 30 in (x & 31, (x >> 10) & 31): return True
+              if x & 0xffe00fff == 0xf8000ffe: return True
+              return x & 0xff8003ff == 0xd10003ff
           def start(a):
               b = a
-              while a - b < 0x400:
-                  x = int.from_bytes(read(b, 4), 'little')
-                  if x & 0xffc07fff == 0xa9807bfd or x & 0xff8003ff == 0xd10003ff:
-                      p = int.from_bytes(read(b - 4, 4), 'little')
-                      if p == 0xd65f03c0 or p & 0xfc000000 == 0x14000000 or p == 0: return b
-                  b -= 4
-              return a - 0x80
+              while a - b < 0x400 and not prologue(int.from_bytes(read(b, 4), 'little')): b -= 4
+              p = b
+              for _ in range(4):
+                  p -= 4
+                  if prologue(int.from_bytes(read(p, 4), 'little')): b = p
+              return b
           def show(a, n):
               pages = {}
               for ins in md.disasm(read(a, n * 4), a):
@@ -147,15 +150,15 @@ jobs:
                       t = v + 4 * i + 4 * imm
                       if t in targets: out.append((v + 4 * i, t))
               return out
-          for f in funcs:
-              print('=== FN %x %s' % (f, holder(f)))
-              show(f, 60)
-          sites = callers(set(funcs))
+          ctor = start(0x1c2b3f4)
+          print('=== CTOR %x' % ctor)
+          show(ctor, (0x1c2b3b0 - ctor) // 4)
+          sites = callers({ctor})
           print('=== CALLERS')
-          for at, t in sites: print('%x %s -> %x' % (at, holder(at), t))
-          for at, t in sites[:6]:
+          for at, t in sites: print('%x start %x' % (at, start(at)))
+          for at, t in sites[:5]:
               print('=== SITE %x -> %x' % (at, t))
-              show(at - 4 * 45, 85)
+              show(at - 4 * 60, 100)
           print('END')
           PY
           ./v/bin/python a.py
