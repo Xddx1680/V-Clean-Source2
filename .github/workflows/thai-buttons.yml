@@ -51,6 +51,29 @@ jobs:
                       inside = any(a - step < x < c and b - step * 2 < y < e for a, b, c, e in cells)
                       line += ('#' if inside else '@') if used else '.'
                   print('MAP %5d %s' % (y, line))
+          for name in ('touch/atlas.bin', 'touch/at161.bin'):
+              d = open(A + name, 'rb').read()
+              w, h, n, g = struct.unpack_from('<HHHH', d, 8)
+              rows = [struct.unpack_from('<I9f', d, 0xAC + 20 * n + 40 * i) for i in range(g)]
+              cps = [r[0] for r in rows]
+              ranges = []
+              for c in sorted(cps):
+                  if ranges and c - ranges[-1][1] <= 1:
+                      ranges[-1][1] = c
+                  else:
+                      ranges.append([c, c])
+              big = sorted(ranges, key=lambda r: r[0] - r[1])[:12]
+              print('GLYPHS', name, g, 'sorted', cps == sorted(cps), 'thai', sum(0xE00 <= c <= 0xE7F for c in cps), 'maxy', max(r[4] for r in rows), 'h', h)
+              print('RANGES', name, len(ranges), 'low', ' '.join('%x-%x' % tuple(r) for r in ranges[:14]), 'big', ' '.join('%x-%x' % tuple(r) for r in big))
+              for r in rows:
+                  if r[0] in (0x20, 0x41, 0x67, 0x301, 0x4E00):
+                      print('ONE', name, hex(r[0]), [round(v, 2) for v in r[1:]])
+              base = len(d) - w * h * 4
+              last = 0
+              for y in range(h):
+                  if any(d[base + y * w * 4 + 3:base + (y + 1) * w * 4:4]):
+                      last = y
+              print('LASTROW', name, last)
           f = open(A + 'hud/font.bin', 'rb').read()
           print('FONTBIN size', len(f), 'head', f[:256].hex())
           words = rb'font|glyph|\.ttf|\.otf|helvetica|roboto|system/fonts|typeface|stbtt|freetype|drawtext|font\.bin|atlas|instructional|chalet'
