@@ -17,20 +17,20 @@ jobs:
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           sparse-checkout: |
             app/src/main/assets/engine
-      - name: Ragdoll net blender data, as e173 has it
+      - name: On-foot ped blender data, as e173 has it
         run: |
           python3 -m venv v && ./v/bin/pip -q install capstone==5.0.3 pyelftools==0.31
           cat > a.py <<'PY'
-          import re, struct
+          import struct
           from elftools.elf.elffile import ELFFile
           from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
           md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
           path = 'app/src/main/assets/engine/e173.bin'
           data = open(path, 'rb').read()
           ef = ELFFile(open(path, 'rb'))
-          loads = [(s['p_vaddr'], s['p_offset'], s['p_filesz']) for s in ef.iter_segments() if s['p_type'] == 'PT_LOAD']
+          loads = [(s['p_vaddr'], s['p_offset'], s['p_filesz'], s['p_flags']) for s in ef.iter_segments() if s['p_type'] == 'PT_LOAD']
           def read(a, n):
-              for v, o, z in loads:
+              for v, o, z, _ in loads:
                   if v <= a < v + z: return data[o+a-v:o+a-v+n]
               return b''
           rel = {}
@@ -59,30 +59,53 @@ jobs:
                           if info & 0xffffffff == 1027: rel[off] = add
                       left -= size
           def q(a): return rel.get(a) or struct.unpack('<Q', read(a, 8) or bytes(8))[0]
-          code = list(md.disasm(read(0x25f0200, 0x25f0c60 - 0x25f0200), 0x25f0200))
+          def sx(v, b): return v - (1 << b) if v & (1 << (b - 1)) else v
+          # every adrp + add/ldr pair in the code, as address -> places
+          code = [(v, memoryview(data)[o:o + z - z % 4].cast('I')) for v, o, z, f in loads if f & 1]
+          def pairs(want):
+              found = {w: [] for w in want}
+              for v, words in code:
+                  page = {}
+                  for k, w in enumerate(words):
+                      if w & 0x9f000000 == 0x90000000:
+                          a = v + 4 * k
+                          page[w & 31] = (a & ~0xfff) + (sx(((w >> 5 & 0x7ffff) << 2) | (w >> 29 & 3), 21) << 12)
+                          continue
+                      t = None
+                      if w & 0xffc00000 == 0x91000000: t = 'add'; imm = w >> 10 & 0xfff
+                      elif w & 0xffc00000 == 0xf9400000: t = 'ldr'; imm = (w >> 10 & 0xfff) * 8
+                      if t and (w >> 5 & 31) in page:
+                          x = page[w >> 5 & 31] + imm
+                          if x in found: found[x].append(v + 4 * k)
+                          if t == 'add': page[w & 31] = x
+                          if t == 'ldr' and q(x) in found: found[q(x)].append(v + 4 * k)
+              return found
+          def show(a, b):
+              for i in md.disasm(read(a, b - a), a): print('%x %s %s' % (i.address, i.mnemonic, i.op_str))
+          print('=== UPDATEBLENDERDATA')
           page = {}
           objs = []
-          print('=== CODE')
-          for i in code:
-              print('%x %s %s' % (i.address, i.mnemonic, i.op_str))
-              m = re.match(r'(x\d+), #(0x[0-9a-f]+)$', i.op_str)
-              if i.mnemonic == 'adrp' and m: page[m[1]] = int(m[2], 16)
-              m = re.match(r'(x\d+), (x\d+), #(0x[0-9a-f]+)$', i.op_str)
-              if i.mnemonic == 'add' and m and m[2] in page: page[m[1]] = page[m[2]] + int(m[3], 16)
-              m = re.match(r'(x\d+), \[x19, #0x10\]$', i.op_str)
-              if i.mnemonic == 'str' and m and m[1] in page: objs.append(page[m[1]])
-          for o in objs:
-              vt = q(o)
-              print('=== DATA %x vtable %x' % (o, vt))
-              for off in (0x8, 0xc, 0xa4, 0xb8, 0xc8, 0xd0, 0xd4, 0xe8, 0xec, 0xf0, 0xf4, 0xf8, 0xfc, 0x100, 0x104):
-                  b = read(o + off, 4)
-                  if len(b) == 4: print('  +0x%x float %g int %d' % (off, struct.unpack('<f', b)[0], struct.unpack('<i', b)[0]))
-                  else: print('  +0x%x not in file' % off)
-              if vt:
-                  for k in range(0, 0x30, 8):
-                      f = q(vt + k)
-                      print('  slot +0x%x %x' % (k, f))
-                      if k == 0x18:
-                          for i in md.disasm(read(f, 24), f): print('     %x %s %s' % (i.address, i.mnemonic, i.op_str))
+          for i in md.disasm(read(0x25ba598, 0x260), 0x25ba598):
+              p = i.op_str.replace('[', '').replace(']', '').split(', ')
+              note = ''
+              if i.mnemonic == 'adrp': page[p[0]] = int(p[1][1:], 16)
+              elif i.mnemonic in ('add', 'ldr') and len(p) == 3 and p[1] in page and p[2].startswith('#'):
+                  x = page[p[1]] + int(p[2][1:], 16)
+                  note = ' ; %x -> %x' % (x, q(x))
+                  if i.mnemonic == 'add': page[p[0]] = x
+                  else:
+                      page[p[0]] = q(x)
+                  if q(x) > 0x3000000: objs.append((x, q(x)))
+              elif i.mnemonic == 'ldr' and len(p) == 2 and p[1] in page:
+                  x = page[p[1]]; note = ' ; *%x = %x' % (x, q(x))
+                  if q(x) > 0x3000000: objs.append((x, q(x)))
+              print('%x %s %s%s' % (i.address, i.mnemonic, i.op_str, note))
+          print('=== CANDIDATES', ['%x->%x' % o for o in objs])
+          want = sorted({o[1] for o in objs} | {o[0] for o in objs})
+          for w, places in pairs(want).items():
+              print('=== XREF %x (%d)' % (w, len(places)))
+              for a in places[:6]:
+                  if not 0x25ba598 <= a < 0x25ba800:
+                      print('--- at %x' % a); show(a - 24, a + 40)
           PY
           ./v/bin/python a.py
