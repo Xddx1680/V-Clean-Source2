@@ -17,11 +17,11 @@ jobs:
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           sparse-checkout: |
             app/src/main/assets/engine
-      - name: Ragdoll net blender call, as e173 has it
+      - name: Ragdoll net blender data, as e173 has it
         run: |
           python3 -m venv v && ./v/bin/pip -q install capstone==5.0.3 pyelftools==0.31
           cat > a.py <<'PY'
-          import bisect, subprocess
+          import re, struct
           from elftools.elf.elffile import ELFFile
           from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
           md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
@@ -29,32 +29,60 @@ jobs:
           data = open(path, 'rb').read()
           ef = ELFFile(open(path, 'rb'))
           loads = [(s['p_vaddr'], s['p_offset'], s['p_filesz']) for s in ef.iter_segments() if s['p_type'] == 'PT_LOAD']
-          syms = []
-          for name in ('.symtab', '.dynsym'):
-              t = ef.get_section_by_name(name)
-              if t: syms += [(s['st_value'], s.name) for s in t.iter_symbols() if s['st_value'] and s.name]
-          syms = sorted(set(syms))
-          names = subprocess.run(['c++filt'], input='\n'.join(s[1] for s in syms), capture_output=True, text=True).stdout.split('\n')
-          addr = [s[0] for s in syms]
           def read(a, n):
               for v, o, z in loads:
                   if v <= a < v + z: return data[o+a-v:o+a-v+n]
               return b''
-          def holder(a):
-              i = bisect.bisect_right(addr, a) - 1
-              return '%s+0x%x' % (names[i][:80], a - addr[i])
-          def show(a, b):
-              targets = []
-              for i in md.disasm(read(a, b - a), a):
-                  note = ''
-                  if i.mnemonic in ('bl', 'b') and i.op_str.startswith('#'):
-                      t = int(i.op_str[1:], 16); note = ' ; ' + holder(t)
-                      if i.mnemonic == 'bl': targets.append(t)
-                  print('%x %s %s%s' % (i.address, i.mnemonic, i.op_str, note))
-              return targets
-          print('=== UPDATE ragdoll tail (Ghidra address - 0x100000)')
-          t = show(0x25f0c00, 0x25f10c0)
-          for x in t[-3:]:
-              print('=== TARGET %x' % x); show(x, x + 0x180)
+          rel = {}
+          for sec in ef.iter_sections():
+              raw = data[sec['sh_offset']:sec['sh_offset'] + sec['sh_size']] if sec['sh_type'] != 'SHT_NOBITS' else b''
+              if raw[:4] == b'APS2':
+                  pos = [4]
+                  def sleb():
+                      r = s = 0
+                      while True:
+                          b = raw[pos[0]]; pos[0] += 1
+                          r |= (b & 0x7f) << s; s += 7
+                          if not b & 0x80:
+                              return r - (1 << s) if b & 0x40 else r
+                  left = sleb(); off = sleb(); add = 0; info = 0
+                  while left > 0:
+                      size = sleb(); flags = sleb()
+                      delta = sleb() if flags & 2 else 0
+                      if flags & 1: info = sleb()
+                      if flags & 8 and flags & 4: add += sleb()
+                      if not flags & 8: add = 0
+                      for _ in range(size):
+                          off += delta if flags & 2 else sleb()
+                          if not flags & 1: info = sleb()
+                          if flags & 8 and not flags & 4: add += sleb()
+                          if info & 0xffffffff == 1027: rel[off] = add
+                      left -= size
+          def q(a): return rel.get(a) or struct.unpack('<Q', read(a, 8) or bytes(8))[0]
+          code = list(md.disasm(read(0x25f0200, 0x25f0c60 - 0x25f0200), 0x25f0200))
+          page = {}
+          objs = []
+          print('=== CODE')
+          for i in code:
+              print('%x %s %s' % (i.address, i.mnemonic, i.op_str))
+              m = re.match(r'(x\d+), #(0x[0-9a-f]+)$', i.op_str)
+              if i.mnemonic == 'adrp' and m: page[m[1]] = int(m[2], 16)
+              m = re.match(r'(x\d+), (x\d+), #(0x[0-9a-f]+)$', i.op_str)
+              if i.mnemonic == 'add' and m and m[2] in page: page[m[1]] = page[m[2]] + int(m[3], 16)
+              m = re.match(r'(x\d+), \[x19, #0x10\]$', i.op_str)
+              if i.mnemonic == 'str' and m and m[1] in page: objs.append(page[m[1]])
+          for o in objs:
+              vt = q(o)
+              print('=== DATA %x vtable %x' % (o, vt))
+              for off in (0x8, 0xc, 0xa4, 0xb8, 0xc8, 0xd0, 0xd4, 0xe8, 0xec, 0xf0, 0xf4, 0xf8, 0xfc, 0x100, 0x104):
+                  b = read(o + off, 4)
+                  if len(b) == 4: print('  +0x%x float %g int %d' % (off, struct.unpack('<f', b)[0], struct.unpack('<i', b)[0]))
+                  else: print('  +0x%x not in file' % off)
+              if vt:
+                  for k in range(0, 0x30, 8):
+                      f = q(vt + k)
+                      print('  slot +0x%x %x' % (k, f))
+                      if k == 0x18:
+                          for i in md.disasm(read(f, 24), f): print('     %x %s %s' % (i.address, i.mnemonic, i.op_str))
           PY
           ./v/bin/python a.py
