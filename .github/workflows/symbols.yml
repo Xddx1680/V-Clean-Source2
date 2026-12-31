@@ -56,47 +56,58 @@ jobs:
                       pages[reg] = int(imm[1:], 16)
                   else:
                       m = re.match(r'\w+, (x\d+), #(0x[0-9a-f]+|\d+)$', ops) if ins.mnemonic == 'add' else re.match(r'\w+, \[(x\d+), #(0x[0-9a-f]+|\d+)\]$', ops)
-                      if m and m.group(1) in pages: extra = ' ; data ' + holder(pages[m.group(1)] + int(m.group(2), 0))
+                      if m and m.group(1) in pages:
+                          p = pages[m.group(1)] + int(m.group(2), 0)
+                          extra = ' ; data %x %s' % (p, holder(p))
                   print('%x %s %s%s' % (ins.address, ins.mnemonic, ops, extra))
-          want = re.compile(r'(CTaskNMBrace::(CTaskNMBrace|CreateQueriableState)\(|CTaskNMBalance::(CTaskNMBalance|CreateQueriableState)\(|CTaskNMControl::(CTaskNMControl|CreateQueriableState)\(|CEventSwitch2NM::(CEventSwitch2NM|~CEventSwitch2NM)\(|CPedIntelligence::AddEvent\(|CCollisionEventScanner::\w*(Ragdoll|Vehicle|PedImpact|Impact)\w*\(|CClonedNM(Brace|Balance|Control)Info::\w+\(|CTaskManager::FindTask\w*\(|CTaskTree::FindTask\w*\(|CPedIntelligence::FindTask\w*ByType\()')
-          picked = [i for i in range(len(syms)) if want.search(names[i])]
-          print('SYMBOLS', len(syms), 'PICKED', len(picked))
-          for i in picked: print('SYM %08x 0x%x %s | %s' % (syms[i][0], syms[i][1], names[i][:200], syms[i][2]))
-          def one(part, limit):
-              for i in picked:
-                  if part in names[i]:
-                      print('=== FUNC %08x %s' % (syms[i][0], names[i][:160]))
-                      show(syms[i][0], min(syms[i][1] // 4, limit))
-          one('CCollisionEventScanner::ProcessRagdollImpact(', 420)
-          one('CTaskNMBrace::CTaskNMBrace(', 90)
-          one('CTaskNMBalance::CTaskNMBalance(', 120)
-          one('CTaskNMBrace::CreateQueriableState(', 60)
-          one('CTaskNMBalance::CreateQueriableState(', 90)
-          one('CTaskNMControl::CTaskNMControl(', 70)
-          one('CEventSwitch2NM::CEventSwitch2NM(', 50)
-          one('CEventSwitch2NM::~CEventSwitch2NM(', 30)
-          one('CPedIntelligence::AddEvent(', 80)
-          one('CClonedNMBalanceInfo::CreateCloneFSMTask(', 80)
-          one('CClonedNMBraceInfo::CreateCloneFSMTask(', 60)
-          ctors = {syms[i][0]: names[i][:80] for i in picked if re.search(r'CTaskNM(Brace|Balance)::CTaskNM(Brace|Balance)\(', names[i])}
-          calls = []
+          code = []
           for v, o, size, flags in loads:
-              if not flags & 1: continue
-              code = memoryview(data)[o:o + size - size % 4].cast('I')
-              for k, w in enumerate(code):
-                  if (w >> 26) != 0x25: continue
-                  off = w & 0x3ffffff
-                  if off & 0x2000000: off -= 0x4000000
-                  t = v + (k + off) * 4
-                  if t in ctors: calls.append((v + k * 4, t))
-          for at, t in calls: print('CALLER %x %s -> %s' % (at, holder(at), ctors[t]))
-          seen = set()
-          for at, t in calls:
-              who = holder(at).split('+')[0]
-              if 'CCollisionEventScanner' in who and len(seen) < 6:
-                  seen.add(at)
-                  print('=== WINDOW %x in %s' % (at, holder(at)))
-                  show(at - 70 * 4, 110)
+              if flags & 1: code.append((v, memoryview(data)[o:o + size - size % 4].cast('I')))
+          rx = re.compile(r'(NM(Brace|Balance|Control|Behaviour)|CollisionEventScanner|Switch2NM|AddEvent|CEventGroup|FindTaskActiveByType|CTaskFragment)')
+          for i, n in enumerate(names):
+              if rx.search(n): print('SYM %08x 0x%x %s' % (syms[i][0], syms[i][1], n[:190]))
+          def start(v, c, k):
+              for j in range(k, max(k - 600, 1), -1):
+                  w = c[j]
+                  if (w & 0xffc07fff) == 0xa9807bfd or (w & 0xffc003ff) == 0xd10003ff:
+                      p = c[j - 1]
+                      if p == 0xd65f03c0 or (p >> 26) == 0x05 or p == 0 or p == 0xd503201f or (p & 0xfffffc1f) == 0xd61f0000: return v + j * 4
+              return v + (k - 200) * 4
+          ctors = {}
+          for v, c in code:
+              for k, w in enumerate(c):
+                  if (w & 0xffe00000) != 0x52800000: continue
+                  imm = (w >> 5) & 0xffff
+                  if imm not in (0x188, 0x18d, 0x198): continue
+                  rd = w & 31
+                  for j in range(k + 1, min(k + 14, len(c))):
+                      x = c[j]
+                      if (x & 0xfffffc00) == 0x79006800 and (x & 31) == rd:
+                          a = start(v, c, k)
+                          ctors.setdefault(a, imm)
+                          print('CTOR type=0x%x start=%x store=%x %s' % (imm, a, v + j * 4, holder(a)))
+                          break
+          def callers(targets):
+              out = []
+              for v, c in code:
+                  for k, w in enumerate(c):
+                      if (w >> 26) not in (0x25, 0x05): continue
+                      off = w & 0x3ffffff
+                      if off & 0x2000000: off -= 0x4000000
+                      t = v + (k + off) * 4
+                      if t in targets: out.append((v + k * 4, t, start(v, c, k)))
+              return out
+          found = callers(ctors)
+          for at, t, f in found: print('CALLER at=%x in=%x %s type=0x%x' % (at, f, holder(f), ctors[t]))
+          for a in sorted(ctors)[:8]:
+              print('=== CTOR %x type=0x%x' % (a, ctors[a]))
+              show(a, 90)
+          done = 0
+          for at, t, f in found:
+              if ctors[t] in (0x188, 0x18d) and done < 14:
+                  done += 1
+                  print('=== WINDOW %x type=0x%x in=%x' % (at, ctors[t], f))
+                  show(at - 40 * 4, 100)
           print('END')
           PY
           ./v/bin/python a.py
