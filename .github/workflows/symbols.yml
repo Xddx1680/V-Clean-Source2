@@ -17,11 +17,11 @@ jobs:
           token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
           sparse-checkout: |
             app/src/main/assets/engine
-      - name: NaturalMotion brace and balance, as e173 does it
+      - name: NM brace, balance and ragdoll impact, as e173 does it
         run: |
           python3 -m venv v && ./v/bin/pip -q install capstone==5.0.3 pyelftools==0.31
           cat > a.py <<'PY'
-          import re, struct, subprocess, bisect
+          import re, subprocess, bisect
           from elftools.elf.elffile import ELFFile
           from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
           md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
@@ -42,7 +42,7 @@ jobs:
               return b''
           def holder(a):
               i = bisect.bisect_right(addr, a) - 1
-              return '%s+0x%x' % (names[i][:100], a - addr[i])
+              return '%s+0x%x' % (names[i][:110], a - addr[i])
           def show(a, n):
               pages = {}
               for ins in md.disasm(read(a, n * 4), a):
@@ -58,12 +58,42 @@ jobs:
                       m = re.match(r'\w+, (x\d+), #(0x[0-9a-f]+|\d+)$', ops) if ins.mnemonic == 'add' else re.match(r'\w+, \[(x\d+), #(0x[0-9a-f]+|\d+)\]$', ops)
                       if m and m.group(1) in pages: extra = ' ; data ' + holder(pages[m.group(1)] + int(m.group(2), 0))
                   print('%x %s %s%s' % (ins.address, ins.mnemonic, ops, extra))
-          code = []
+          want = re.compile(r'^(CTaskNMBrace::|CTaskNMBalance::(CTaskNMBalance|CreateQueriableState)|CClonedNM(Brace|Balance)Info::|CEventSwitch2NM::CEventSwitch2NM|CEventSwitch2NM::~|CPedIntelligence::AddEvent|CTaskNMControl::CTaskNMControl)|ProcessRagdollImpact')
+          print('=== SYMBOLS')
+          hits = [(s[0], s[1], s[2], n) for s, n in zip(syms, names) if want.search(n)]
+          seen = set()
+          for a, z, m, n in hits:
+              if (a, m) in seen: continue
+              seen.add((a, m))
+              print('%x %d %s | %s' % (a, z, m, n[:120]))
+          print('=== CALLERS')
+          targets = {a: n for a, z, m, n in hits if re.search(r'CTaskNMBrace::CTaskNMBrace\(|CTaskNMBalance::CTaskNMBalance\(|ProcessRagdollImpact', n)}
+          sites = []
           for v, o, size, flags in loads:
-              if flags & 1: code.append((v, memoryview(data)[o:o + size - size % 4].cast('I')))
-          for a, n in ((0xcd9000, 24), (0x10f7480, 90), (0x25a7c60, 60), (0x234585c, 30), (0x1c242e4, 40)):
-              print('=== AT %x' % a)
-              show(a, n)
+              if not flags & 1: continue
+              words = memoryview(data)[o:o + size - size % 4].cast('I')
+              for i, w in enumerate(words):
+                  if w & 0x7C000000 != 0x14000000: continue
+                  imm = w & 0x3ffffff
+                  if imm & 0x2000000: imm -= 0x4000000
+                  t = v + 4 * i + 4 * imm
+                  if t in targets:
+                      sites.append((v + 4 * i, t))
+                      print('%x %s -> %s' % (v + 4 * i, holder(v + 4 * i), targets[t][:70]))
+          def whole(pattern, most):
+              done = set()
+              for a, z, m, n in hits:
+                  if a in done or not re.search(pattern, n): continue
+                  done.add(a)
+                  print('=== FN %x %d %s' % (a, z, n[:110]))
+                  show(a, min(z // 4, most))
+          whole(r'CClonedNMBraceInfo::CreateCloneFSMTask|CTaskNMBrace::CreateQueriableState|CEventSwitch2NM::CEventSwitch2NM', 90)
+          whole(r'CTaskNMBrace::CTaskNMBrace\(', 70)
+          whole(r'ProcessRagdollImpact', 140)
+          for at, t in sites:
+              if 'CTaskNMBrace::CTaskNMBrace' in targets[t] and 'Cloned' not in holder(at):
+                  print('=== SITE %x %s' % (at, holder(at)))
+                  show(at - 4 * 50, 80)
           print('END')
           PY
           ./v/bin/python a.py
