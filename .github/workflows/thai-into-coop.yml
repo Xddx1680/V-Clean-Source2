@@ -1,0 +1,38 @@
+name: Thai into coop-room
+
+# 3-way apply of the diff main...feature/thai-text onto feature/coop-room, one commit. Pushes nothing on a conflict.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/coop-room
+          fetch-depth: 0
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+
+      - name: Apply and push
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git diff --binary origin/main...origin/feature/thai-text > /tmp/thai.patch
+          echo "BEFORE $(git rev-parse HEAD) THAI $(git rev-parse origin/feature/thai-text)"
+          if ! git apply --3way --index /tmp/thai.patch; then
+            echo "CONFLICT:"; git diff --name-only --diff-filter=U; git diff | head -300
+            exit 1
+          fi
+          git diff --cached --stat | sed 's/^/STAT /'
+          git commit -q -m "Thai game text from feature/thai-text (only its changes over main)"
+          git push origin HEAD:feature/coop-room
+          echo "AFTER $(git rev-parse HEAD)"
