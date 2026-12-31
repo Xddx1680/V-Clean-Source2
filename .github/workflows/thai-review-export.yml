@@ -1,0 +1,43 @@
+name: Thai review export
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: thai-lang-dump
+          run-id: 52897936795
+          github-token: ${{ github.token }}
+          path: dump
+
+      - name: Export
+        run: python3 src/tools/thai/review.py export src dump
+
+      - name: Commit and push
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tools/thai/review
+          git commit -q -m "Thai: review files for the second pass"
+          git pull --rebase origin feature/thai-text
+          git push origin HEAD:feature/thai-text
+          git log -1 --format='head: %H'
