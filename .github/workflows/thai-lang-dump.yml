@@ -1,0 +1,46 @@
+name: Thai language dump
+
+# Read-only. Downloads the mod zip of tanakorn1680/V-Clean-Source (release v1) and dumps what is still English in its
+# american_rel.rpf and what the other language archives hold in Thai (tools/thai/lang_dump.py). Nothing is committed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch of the source repo that holds tools/thai/lang_dump.py"
+        required: false
+        default: "feature/thai-text"
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ github.event.inputs.ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+            app/src/main/assets/engine
+
+      - name: Download the mod zip and extract the .rpf files
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+        run: |
+          gh release download v1 --repo tanakorn1680/V-Clean-Source --pattern default.zip
+          7z x default.zip -ofiles '*.rpf' -r
+          rm default.zip
+
+      - name: Dump
+        run: |
+          set -o pipefail
+          python3 src/tools/thai/lang_dump.py files out src/app/src/main/assets/engine/e173.bin src/app/src/main/assets/engine/e161.bin | tee dump.log
+          mv dump.log out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thai-lang-dump
+          path: out
+          retention-days: 14
