@@ -1,0 +1,68 @@
+name: Thai big model sample
+
+# The first 30 ambht.gxt2 lines with NLLB-200 3.3B next to the 600M result. Prints only, commits nothing.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Disk and swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          sudo fallocate -l 12G /swap-nllb && sudo chmod 600 /swap-nllb && sudo mkswap /swap-nllb && sudo swapon /swap-nllb
+          df -h /; free -h
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: thai-lang-dump
+          run-id: 52897936795
+          github-token: ${{ github.token }}
+          path: dump
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Model
+        run: |
+          pip install -q torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q ctranslate2==4.6.0 transformers==4.46.3 sentencepiece accelerate==1.1.1 "numpy<2"
+          ct2-transformers-converter --model facebook/nllb-200-3.3B --output_dir model --quantization int8 --low_cpu_mem_usage
+
+      - name: Sample
+        run: |
+          cat > sample.py <<'PY'
+          import json, sys, time, zipfile
+          sys.path.insert(0, "src/tools/thai")
+          import translate as t
+          rows = [r for r in t.todo("src", "dump") if r[0] == "ambht.gxt2"][:30]
+          t.todo = lambda root, dump: rows
+          t.MODEL = "facebook/nllb-200-3.3B"
+          start = time.time()
+          t.shard("src", "dump", "model", 0, 1, "big.json")
+          seconds = time.time() - start
+          big = json.load(open("big.json", encoding="utf-8"))
+          with zipfile.ZipFile("src/tools/thai/machine.zip") as z:
+              small = dict(l.split("=", 1) for l in z.read("ambht.gxt2").decode("utf-8").splitlines())
+          for name, ident, text in rows:
+              print("SAMPLE %s | EN %s | 600M %s | 3.3B %s" % (ident, text, small.get(ident, "-"), t.join(text, big) or "-"))
+          print("SAMPLE seconds %.0f, chars %d" % (seconds, sum(len(r[2]) for r in rows)))
+          PY
+          python3 sample.py
