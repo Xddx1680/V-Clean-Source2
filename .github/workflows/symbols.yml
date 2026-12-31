@@ -92,6 +92,15 @@ jobs:
                       print('slot %x (%+d from GetName) = %x' % (a, k, f))
                       if 0x100000 < f < 0x3100000: show(f, f + 24)
           print('=== COLLIDER CHAIN')
+          for v, o, z, f in loads:
+              pos = data.find(struct.pack('<Q', 0x26280b0), o, o + z)
+              if pos >= 0:
+                  where = v + pos - o
+                  for k in range(-6, 5):
+                      e = q(where + 8 * k)
+                      print('slot %x (%+d) = %x' % (where + 8 * k, k, e))
+                      if 0x100000 < e < 0x3100000: show(e, e + 16)
+          raise SystemExit
           seen = 0
           for a in pairs([0x36dbf48])[0x36dbf48]:
               if 0x25f0000 <= a < 0x25f1800 and seen < 2:
