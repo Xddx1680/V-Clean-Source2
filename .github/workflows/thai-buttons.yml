@@ -1,0 +1,69 @@
+name: Thai buttons check
+
+# Read-only report: where the text of the engine's menu buttons comes from. Changes nothing in the source repo.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            app/src/main/assets/engine
+            app/src/main/assets/touch
+            app/src/main/assets/hud
+
+      - name: Report
+        run: |
+          cat > report.py << 'EOF'
+          import re, struct
+          A = 'src/app/src/main/assets/'
+          for name in ('touch/atlas.bin', 'touch/at161.bin'):
+              d = open(A + name, 'rb').read()
+              w, h, n = struct.unpack_from('<HHH', d, 8)
+              base = len(d) - w * h * 4
+              end = 0xAC + 20 * n
+              print('ATLAS', name, 'size', len(d), 'w', w, 'h', h, 'count', n, 'table_end', end, 'pixels_at', base, 'gap', base - end)
+              print('HEAD', d[:0xAC].hex())
+              print('GAP', d[end:min(base, end + 768)].hex())
+              cells = []
+              for i in range(n):
+                  x0, y0, x1, y1, f = struct.unpack_from('<ffffI', d, 0xAC + 20 * i)
+                  cells.append((x0, y0, x1, y1))
+                  print('CELL', i, int(x0), int(y0), int(x1), int(y1), f)
+              # alpha map: '#' used pixels inside a cell, '@' used pixels outside every cell
+              step = max(1, w // 160)
+              for y in range(0, h, step * 2):
+                  line = ''
+                  for x in range(0, w, step):
+                      used = any(max(d[base + (yy * w + x) * 4 + 3:base + (yy * w + min(w, x + step)) * 4:4] or b'\0') > 64
+                                 for yy in range(y, min(h, y + step * 2)))
+                      inside = any(a - step < x < c and b - step * 2 < y < e for a, b, c, e in cells)
+                      line += ('#' if inside else '@') if used else '.'
+                  print('MAP %5d %s' % (y, line))
+          f = open(A + 'hud/font.bin', 'rb').read()
+          print('FONTBIN size', len(f), 'head', f[:256].hex())
+          words = rb'font|glyph|\.ttf|\.otf|helvetica|roboto|system/fonts|typeface|stbtt|freetype|drawtext|font\.bin|atlas|instructional|chalet'
+          for name in ('engine/e173.bin', 'engine/e161.bin'):
+              d = open(A + name, 'rb').read()
+              print('ENGINE', name, len(d), d[:4].hex())
+              seen = []
+              for m in re.finditer(rb'[\x20-\x7e]{4,200}', d):
+                  s = m.group()
+                  if re.search(words, s, re.I) and s not in seen:
+                      seen.append(s)
+                      print('STR', hex(m.start()), s.decode())
+                      if len(seen) >= 250:
+                          break
+          EOF
+          python3 report.py
