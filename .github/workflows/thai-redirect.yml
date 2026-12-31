@@ -19,6 +19,7 @@ jobs:
             app/src/main/jniLibs/arm64-v8a
       - name: Disassemble redirect_path
         run: |
+          exec > redirect.txt
           sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
           f=src/app/src/main/jniLibs/arm64-v8a/libopeniv.so
           P=aarch64-linux-gnu
@@ -26,3 +27,10 @@ jobs:
           $P-readelf -p .rodata $f
           echo "--- redirect_path"
           $P-objdump -d -C --no-show-raw-insn $f | awk '/^[0-9a-f]+ <.*redirect_path.*>:$/{p=1} p{print} p&&/^$/{exit}'
+          echo "--- strings by file offset"
+          strings -a -t x -n 2 $f | awk '{o=strtonum("0x"$1); if (o>=3000 && o<8192) print}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thai-redirect
+          path: redirect.txt
+          retention-days: 14
