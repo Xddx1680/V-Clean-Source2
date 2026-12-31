@@ -1,0 +1,63 @@
+name: Thai engine IO check
+
+# Step 1 of the in-memory Thai overlay: which file functions the engine imports, and what the existing hook does.
+# Read-only analysis. Builds no APK.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch of the source repo"
+        required: false
+        default: "feature/thai-text"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ github.event.inputs.ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: src
+          sparse-checkout: |
+            app/src/main/assets/engine
+            app/src/main/jniLibs/arm64-v8a
+
+      - name: Install binutils
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
+
+      - name: Report
+        run: |
+          IO='^(open|open64|openat|__open_2|__openat_2|creat|read|__read_chk|pread|pread64|__pread_chk|__pread64_chk|readv|preadv|preadv64|lseek|lseek64|fopen|fopen64|fdopen|freopen|fread|__fread_chk|fseek|fseeko|fseeko64|ftell|ftello|fclose|close|dup|dup2|fileno|setvbuf|mmap|mmap64|munmap|stat|stat64|lstat|fstat|fstat64|fstatat|access|opendir|aio_read|io_submit|syscall|dlopen|dlsym|android_dlopen_ext|AAsset.*)$'
+          E=src/app/src/main/assets/engine
+          L=src/app/src/main/jniLibs/arm64-v8a
+          P=aarch64-linux-gnu
+          {
+            for f in $E/e173.bin $E/e161.bin; do
+              echo "=================== $f"
+              file -b $f
+              echo "--- imported IO functions"
+              $P-readelf -W --dyn-syms $f | awk '$7=="UND"{print $8}' | sed 's/@.*//' | grep -E "$IO" | sort -u
+              echo "--- relocations of those (type, name, count)"
+              $P-readelf -W -r $f | awk 'NF>=5{n=$5; sub(/@.*/,"",n); print $3" "n}' | awk -v re="$IO" '$2 ~ re' | sort | uniq -c
+              echo "--- direct call sites per function, and raw svc instructions"
+              $P-objdump -d --no-show-raw-insn $f > dis.txt
+              grep -oE '\s(bl|b)\s+[0-9a-f]+ <[^>]+@plt>' dis.txt | sed -E 's/.*<([^@>]+).*/\1/' | grep -E "$IO" | sort | uniq -c | sort -rn
+              echo "svc: $(grep -cE '\ssvc\s' dis.txt)"
+              rm dis.txt
+            done
+            f=$L/libopeniv.so
+            echo "=================== $f"
+            $P-readelf -W --dyn-syms $f | awk '$7=="UND"{print $8}' | sed 's/@.*//' | sort -u | tr '\n' ' '
+            echo
+            echo "--- strings about paths and hooks"
+            strings -n 4 $f | grep -iE 'mods|\.rpf|libgtav|libg161|hook|redirect|/update|%s/' | head -80
+          } | tee engine-io-report.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-io-report
+          path: engine-io-report.txt
+          retention-days: 14
