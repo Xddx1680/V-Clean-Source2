@@ -57,6 +57,7 @@ jobs:
                           if not flags & 1: info = sleb()
                           if flags & 8 and not flags & 4: add += sleb()
                           if info & 0xffffffff == 1027: rel[off] = add
+                          if info & 0xffffffff == 257: rel[off] = ef.get_section_by_name('.dynsym').get_symbol(info >> 32)['st_value'] + add
                       left -= size
           def q(a): return rel.get(a) or struct.unpack('<Q', read(a, 8) or bytes(8))[0]
           def sx(v, b): return v - (1 << b) if v & (1 << (b - 1)) else v
@@ -91,7 +92,12 @@ jobs:
                       print('slot %x (%+d from GetName) = %x' % (a, k, f))
                       if 0x100000 < f < 0x3100000: show(f, f + 24)
           print('=== COLLIDER CHAIN')
-          show(0x25f0a50, 0x25f0b30)
+          seen = 0
+          for a in pairs([0x36dbf48])[0x36dbf48]:
+              if 0x25f0000 <= a < 0x25f1800 and seen < 2:
+                  seen += 1; print('--- phys ref %x' % a); show(a - 40, a + 90)
+          for n in ef.get_section_by_name('.dynsym').iter_symbols():
+              if 'PedBlenderDataOnFoot' in n.name: print('SYM', n.name, '%x' % n['st_value'])
           raise SystemExit
           print('=== UPDATEBLENDERDATA')
           page = {}
