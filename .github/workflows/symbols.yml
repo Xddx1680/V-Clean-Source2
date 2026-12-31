@@ -70,21 +70,6 @@ jobs:
                       p = c[j - 1]
                       if p == 0xd65f03c0 or (p >> 26) in (0x05, 0x25) or p == 0 or p == 0xd503201f or (p & 0xfffffc1f) == 0xd61f0000: return v + j * 4
               return v + (k - 200) * 4
-          def xrefs(target):
-              page = target & ~0xfff
-              out = []
-              for v, c in code:
-                  for k, w in enumerate(c):
-                      if (w & 0x9f000000) != 0x90000000: continue
-                      imm = (((w >> 5) & 0x7ffff) << 2) | ((w >> 29) & 3)
-                      if imm & 0x100000: imm -= 0x200000
-                      if ((v + k * 4) & ~0xfff) + (imm << 12) != page: continue
-                      rd = w & 31
-                      for j in range(k + 1, min(k + 8, len(c))):
-                          x = c[j]
-                          if (x & 0xffc00000) == 0x91000000 and ((x >> 5) & 31) == rd and ((x >> 10) & 0xfff) == (target & 0xfff):
-                              out.append(start(v, c, k)); break
-              return sorted(set(out))
           def callers(targets):
               out = []
               for v, c in code:
@@ -95,21 +80,61 @@ jobs:
                       t = v + (k + off) * 4
                       if t in targets: out.append((v + k * 4, t, start(v, c, k)))
               return out
-          brace = xrefs(0x3125360)
-          print('XREF brace vtable', ' '.join('%x' % a for a in brace))
-          ctors = [a for a in brace if a != 0x1cc80c0]
-          ctors.append(0x1c24000)
-          found = callers(set(ctors))
-          for at, t, f in found: print('CALLER at=%x to=%x in=%x %s' % (at, t, f, holder(f)))
-          for a in ctors[:4]:
-              print('=== CTOR %x' % a)
-              show(a, 110)
-          done = 0
-          for at, t, f in found:
-              if done < 9:
-                  done += 1
-                  print('=== WINDOW %x to=%x in=%x' % (at, t, f))
-                  show(max(f, at - 90 * 4), (at - max(f, at - 90 * 4)) // 4 + 70)
+          rela = {}
+          for s in ef.iter_sections():
+              raw = s.data() if s.name in ('.rela.dyn', '.android.rela.dyn') else b''
+              if raw[:4] == b'APS2':
+                  pos = [4]
+                  def sleb():
+                      r = sh = 0
+                      while True:
+                          b = raw[pos[0]]; pos[0] += 1; r |= (b & 127) << sh; sh += 7
+                          if not b & 128:
+                              if b & 64: r -= 1 << sh
+                              return r
+                  left, off, add = sleb(), sleb(), 0
+                  while left > 0:
+                      size, flags = sleb(), sleb()
+                      step = sleb() if flags & 2 else 0
+                      info = sleb() if flags & 1 else 0
+                      if flags & 4 and flags & 8: add += sleb()
+                      if not flags & 8: add = 0
+                      for _ in range(size):
+                          off += step if flags & 2 else sleb()
+                          i = info if flags & 1 else sleb()
+                          if flags & 8 and not flags & 4: add += sleb()
+                          if i & 0xffffffff == 1027: rela[off] = add
+                      left -= size
+              elif raw:
+                  for k in range(0, len(raw) - 23, 24):
+                      off, info, add = struct.unpack_from('<QQq', raw, k)
+                      if info & 0xffffffff == 1027: rela[off] = add
+          def slot(a):
+              if a in rela: return rela[a]
+              b = read(a, 8)
+              return struct.unpack('<Q', b)[0] if len(b) == 8 else 0
+          brace = [slot(0x3125360 + 8 * i) for i in range(70)]
+          balance = [slot(0x3124ed0 + 8 * i) for i in range(70)]
+          print('RELA', len(rela))
+          for i in range(70):
+              if brace[i] == 0x1c2b6f0:
+                  print('QUERIABLE slot %d brace %x balance %x' % (i, brace[i], balance[i]))
+                  print('=== BALQ %x' % balance[i])
+                  show(balance[i], 70)
+          print('=== BALCTOR_REST')
+          show(0x1c241ac, 80)
+          print('=== CONTROLCTOR')
+          show(0x1c1d0cc, 100)
+          a = callers({0x1c2b320})
+          b = callers({0x1c1d0cc})
+          for at, t, f in a: print('BRACECALL at=%x in=%x %s' % (at, f, holder(f)[:80]))
+          for at, t, f in b: print('CONTROLCALL at=%x in=%x %s' % (at, f, holder(f)[:80]))
+          n = 0
+          for at, t, f in a:
+              if f != 0x1c2b210 and n < 4:
+                  n += 1
+                  print('=== BRACEWIN %x in=%x' % (at, f))
+                  show(at - 45 * 4, 90)
           print('END')
           PY
           ./v/bin/python a.py
