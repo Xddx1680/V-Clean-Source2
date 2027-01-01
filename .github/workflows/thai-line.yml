@@ -1,0 +1,35 @@
+name: Thai line dump
+
+# Read-only. Prints one text id from every language archive of the mod zip (release v1). Nothing is committed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      id:
+        description: Text id in hex
+        required: true
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: feature/thai-text
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          sparse-checkout: |
+            tools/thai
+            app/src/main/assets/engine
+
+      - name: Download the mod zip and extract the .rpf files
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_TOKEN }}
+        run: |
+          gh release download v1 --repo tanakorn1680/V-Clean-Source --pattern default.zip
+          7z x default.zip -ofiles '*.rpf' -r
+          rm default.zip
+
+      - name: Print the line
+        run: python3 src/tools/thai/line_dump.py files "${{ inputs.id }}" src/app/src/main/assets/engine/e173.bin src/app/src/main/assets/engine/e161.bin
