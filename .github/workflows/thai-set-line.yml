@@ -9,8 +9,8 @@ on:
       branch:
         description: Branch to change
         default: feature/thai-text
-      file:
-        description: File name in tools/thai/extra
+      lines:
+        description: "Lines to set, as name.gxt2:id separated by spaces"
         required: true
 
 jobs:
@@ -36,7 +36,7 @@ jobs:
             tools/thai
 
       - name: Set the lines
-        run: python3 tools/tools/thai/set_line.py src "tools/tools/thai/extra/${{ inputs.file }}"
+        run: python3 tools/tools/thai/set_line.py src ${{ inputs.lines }}
 
       - name: Commit and push
         working-directory: src
@@ -48,7 +48,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Assets: Thai line from ${{ inputs.file }}"
+            git commit -m "Assets: Thai lines ${{ inputs.lines }}"
             git pull --rebase origin "${{ inputs.branch }}"
             git push origin "HEAD:${{ inputs.branch }}"
           fi
