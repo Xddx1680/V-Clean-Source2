@@ -1,6 +1,7 @@
 name: Thai into coop-room
 
-# 3-way apply of the diff main...feature/thai-text onto feature/coop-room, one commit. Pushes nothing on a conflict.
+# Copies only the Thai text files of feature/thai-text onto feature/coop-room, one commit. No APK build.
+# Stops if coop-room holds a version of one of them that thai-text never had.
 
 on:
   workflow_dispatch:
@@ -20,19 +21,29 @@ jobs:
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           path: src
 
-      - name: Apply and push
+      - name: Copy and push
         working-directory: src
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git diff --binary origin/main...origin/feature/thai-text > /tmp/thai.patch
-          echo "BEFORE $(git rev-parse HEAD) THAI $(git rev-parse origin/feature/thai-text)"
-          if ! git apply --3way --index /tmp/thai.patch; then
-            echo "CONFLICT:"; git diff --name-only --diff-filter=U; git diff | head -300
-            exit 1
+          thai=$(git rev-parse origin/feature/thai-text)
+          echo "BEFORE $(git rev-parse HEAD) THAI $thai"
+          paths="app/src/main/assets/thai/text.zip tools/thai/extra tools/thai/machine.zip tools/thai/add_extra.py tools/thai/review.py tools/thai/review_convert.py tools/thai/review/README.md tools/thai/review/keys.tsv tools/thai/review/done"
+          for f in $(git ls-tree -r --name-only HEAD -- $paths); do
+            mine=$(git rev-parse HEAD:"$f")
+            found=0
+            for c in $(git rev-list "$thai" -- "$f"); do
+              if [ "$(git rev-parse -q --verify "$c:$f" || true)" = "$mine" ]; then found=1; break; fi
+            done
+            if [ "$found" = 0 ]; then echo "STOP coop-room has its own version of $f"; exit 1; fi
+          done
+          git checkout "$thai" -- $paths
+          git diff --cached --stat | tail -n 15 | sed 's/^/STAT /'
+          if git diff --cached --quiet; then
+            echo "coop-room: no changes"
+          else
+            git commit -q -m "Thai: reviewed translations (checked rows) from feature/thai-text"
+            git push origin HEAD:feature/coop-room
           fi
-          git diff --cached --stat | sed 's/^/STAT /'
-          git commit -q -m "Thai game text from feature/thai-text (only its changes over main)"
-          git push origin HEAD:feature/coop-room
           echo "AFTER $(git rev-parse HEAD)"
