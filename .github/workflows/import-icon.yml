@@ -33,21 +33,41 @@ jobs:
             app/src/main/res
             docs
 
-      - name: Convert, commit and push
+      - name: Install Pillow
+        run: python3 -m pip install --user pillow
+
+      - name: Convert
+        working-directory: src
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, re
+          from PIL import Image
+
+          src = Image.open('../photo/icon.png')
+          print('source:', src.format, src.size, src.mode)
+          rgba = src.convert('RGBA')
+          manifest = pathlib.Path('docs/REFERENCE-LAUNCHER-RES.sha256')
+          text = manifest.read_text()
+          # square PNG per density; a non-square picture is padded with transparency, never cropped or stretched
+          for density, size in [('mdpi', 48), ('hdpi', 72), ('xhdpi', 96), ('xxhdpi', 144), ('xxxhdpi', 192)]:
+              scale = size / max(rgba.size)
+              w, h = (max(1, round(v * scale)) for v in rgba.size)
+              canvas = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              canvas.paste(rgba.resize((w, h), Image.LANCZOS), ((size - w) // 2, (size - h) // 2))
+              name = f'mipmap-{density}/ic_launcher.png'
+              out = pathlib.Path('app/src/main/res') / name
+              canvas.save(out, 'PNG')
+              digest = hashlib.sha256(out.read_bytes()).hexdigest()
+              text, count = re.subn(rf'(?m)^[0-9a-f]+  {re.escape(name)}$', f'{digest}  {name}', text)
+              assert count == 1, name
+              print('wrote', name, canvas.size, out.stat().st_size)
+          manifest.write_text(text)
+          PY
+
+      - name: Commit and push
         working-directory: src
         run: |
           set -euo pipefail
-          echo "source: $(identify -format '%m %wx%h alpha=%A' ../photo/icon.png)"
-          # square PNG per density; a non-square picture is padded with transparency, never cropped or stretched
-          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
-            d="${pair%:*}"
-            s="${pair#*:}"
-            f="app/src/main/res/mipmap-$d/ic_launcher.png"
-            convert ../photo/icon.png -resize "${s}x${s}" -background none -gravity center -extent "${s}x${s}" -strip "PNG32:$f"
-            sha="$(sha256sum "$f" | cut -d' ' -f1)"
-            sed -i "s|^[0-9a-f]*  mipmap-$d/ic_launcher.png\$|$sha  mipmap-$d/ic_launcher.png|" docs/REFERENCE-LAUNCHER-RES.sha256
-            identify "$f"
-          done
           (cd app/src/main/res && sha256sum -c ../../../../docs/REFERENCE-LAUNCHER-RES.sha256)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
