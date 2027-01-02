@@ -29,6 +29,6 @@ jobs:
         run: |
           for f in app/src/main/assets/engine/*.bin app/src/main/jniLibs/arm64-v8a/*.so; do
             echo "=== $f $(stat -c %s "$f")"
-            echo "IMPORTS: $(readelf -W --dyn-syms "$f" 2>/dev/null | awk '$7=="UND"{print $8}' | sed 's/@.*//' | grep -Ei 'open|read|seek|tell|mmap|stat|syscall|dlsym|dlopen|sendfile|aio|asset|getc|gets|_io_' | sort -u | tr '\n' ' ')"
+            echo "IMPORTS: $(readelf -W --dyn-syms "$f" 2>/dev/null | awk '$7=="UND"{print $8}' | sed 's/@.*//' | grep -Ei 'open|read|seek|tell|mmap|stat|syscall|dlsym|dlopen|sendfile|aio|asset|getc|gets|_io_' | grep -Ev '^(AA|AC|AI|AK|AL|AM|pthread)' | sort -u | tr '\n' ' ' | fold -s -w 200 | sed '2,$s/^/IMPORTS: /')"
             echo "RELOCS: $(readelf -W -r "$f" 2>/dev/null | awk '$5 ~ /^(read|__read_chk|fread|lseek|open|fopen)(@|$)/{print $3":"$5}' | tr '\n' ' ')"
           done
