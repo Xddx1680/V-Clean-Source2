@@ -1,6 +1,6 @@
 name: Import launcher photo
 
-# Copies background2.jpg of tanakorn1680/photo over assets/launcher/background2.jpg and commits to the chosen branch.
+# Copies background2.jpg of tanakorn1680/photo over assets/launcher/sandbox/background2.jpg and commits to the chosen branch.
 # No APK build.
 
 on:
@@ -36,18 +36,20 @@ jobs:
         working-directory: src
         run: |
           set -euo pipefail
-          cp ../photo/background2.jpg app/src/main/assets/launcher/background2.jpg
+          file=launcher/sandbox/background2.jpg
+          cp ../photo/background2.jpg "app/src/main/assets/$file"
           cd app/src/main/assets
-          sha="$(sha256sum launcher/background2.jpg | cut -d' ' -f1)"
+          sha="$(sha256sum "$file" | cut -d' ' -f1)"
           echo "sha256 $sha"
-          sed -i "s|^[0-9a-f]*  launcher/background2.jpg\$|$sha  launcher/background2.jpg|" REFERENCE-LAUNCHER-UI.sha256
+          sed -i "s|^[0-9a-f]*  $file\$|$sha  $file|" REFERENCE-LAUNCHER-UI.sha256
+          grep -F "$sha  $file" REFERENCE-LAUNCHER-UI.sha256
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add launcher/background2.jpg REFERENCE-LAUNCHER-UI.sha256
+          git add "$file" REFERENCE-LAUNCHER-UI.sha256
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Assets: launcher background2 from tanakorn1680/photo"
+            git commit -m "Assets: launcher sandbox background2 from tanakorn1680/photo"
             git pull --rebase origin "${{ inputs.branch }}"
             git push origin "HEAD:${{ inputs.branch }}"
           fi
