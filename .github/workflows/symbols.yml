@@ -37,7 +37,7 @@ jobs:
               s = ef.get_section_by_name(sec)
               if s:
                   for n in s.iter_symbols(): names.setdefault(n['st_value'], n.name)
-          for tag, a, n in (('GUIDENTITY', 0x157c4f0, 160), ('GETLOOK', 0x25e5d80, 64), ('SETLOOK', 0x25eaed0, 64), ('BADGE', 0x25e8458, 64)):
+          for tag, a, n in (('PHONECTOR', 0x1aaa6bc, 96), ('TASKNEW', 0xcd9000, 32)):
               print('=== %s %x sym=%s' % (tag, a, names.get(a)))
               b = read(a, n)
               for i in md.disasm(b, a):
