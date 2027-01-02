@@ -8,6 +8,9 @@ on:
       branch:
         description: Branch to clean
         default: feature/thai-text
+      tools_ref:
+        description: Branch that holds tools/thai
+        default: feature/thai-text
 
 permissions:
   contents: read
@@ -28,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: tanakorn1680/V-Clean-Source
-          ref: feature/thai-text
+          ref: ${{ inputs.tools_ref }}
           token: ${{ secrets.SOURCE_REPO_TOKEN }}
           path: tools
           sparse-checkout: |
