@@ -1,0 +1,183 @@
+name: Crash address analysis (no build)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch of the source repo"
+        required: false
+        default: "feature/coop-room"
+      addrs:
+        description: "Engine addresses (pc - libgtav base), space separated; first = pc"
+        required: false
+        default: "0x27EBC68 0x27EBC28"
+
+permissions:
+  contents: read
+
+jobs:
+  analyse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ github.event.inputs.ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          sparse-checkout: |
+            app/src/main/assets/engine
+      - name: Disassemble
+        env:
+          ADDRS: ${{ github.event.inputs.addrs }}
+        run: |
+          python3 -m venv v && ./v/bin/pip -q install capstone==5.0.3 pyelftools==0.31
+          cat > a.py <<'PY'
+          import os, struct, bisect, re
+          from elftools.elf.elffile import ELFFile
+          from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+          path = 'app/src/main/assets/engine/e173.bin'
+          data = open(path, 'rb').read()
+          ef = ELFFile(open(path, 'rb'))
+          md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+          loads = [(s['p_vaddr'], s['p_offset'], s['p_filesz'], s['p_memsz'], s['p_flags']) for s in ef.iter_segments() if s['p_type'] == 'PT_LOAD']
+          def read(a, n):
+              for v, o, z, m, f in loads:
+                  if v <= a < v + z: return data[o+a-v:o+a-v+min(n, v+z-a)]
+              return b''
+          secs = [(s['sh_addr'], s['sh_addr'] + s['sh_size'], s.name) for s in ef.iter_sections() if s['sh_addr']]
+          def sec(a):
+              for lo, hi, n in secs:
+                  if lo <= a < hi: return n
+              return '?'
+          for s in ef.iter_segments():
+              if s['p_type'] == 'PT_NOTE':
+                  for n in s.iter_notes():
+                      if n['n_type'] == 'NT_GNU_BUILD_ID': print('BUILD-ID', n['n_desc'])
+          names = {}
+          dyn = ef.get_section_by_name('.dynsym')
+          for s in ('.symtab', '.dynsym'):
+              t = ef.get_section_by_name(s)
+              if t:
+                  for n in t.iter_symbols():
+                      if n['st_value'] and n.name: names.setdefault(n['st_value'], n.name)
+          got, rel = {}, {}
+          for s in ef.iter_sections():
+              if s['sh_type'] in ('SHT_RELA', 'SHT_ANDROID_RELA'):
+                  try:
+                      for r in s.iter_relocations():
+                          t, i = r['r_info_type'], r['r_info_sym']
+                          if i: got[r['r_offset']] = dyn.get_symbol(i).name
+                          elif t == 1027: rel.setdefault(r['r_addend'], []).append(r['r_offset'])
+                  except Exception as e:
+                      print('reloc section', s.name, e)
+          fdes = []
+          for e in ef.get_dwarf_info().EH_CFI_entries():
+              h = getattr(e, 'header', None)
+              if h is not None and 'initial_location' in h:
+                  fdes.append((h['initial_location'], h['initial_location'] + h['address_range']))
+          fdes.sort()
+          starts = [f[0] for f in fdes]
+          print('FDE count', len(fdes))
+          def func(a):
+              i = bisect.bisect_right(starts, a) - 1
+              if i >= 0 and a < fdes[i][1]: return fdes[i]
+              return None
+          def plt_name(t):
+              if sec(t) != '.plt': return None
+              ins = list(md.disasm(read(t, 8), t))
+              if len(ins) == 2 and ins[0].mnemonic == 'adrp':
+                  page = int(ins[0].op_str.split('#')[1], 16)
+                  m = re.search(r'#(0x[0-9a-f]+|\d+)', ins[1].op_str)
+                  return got.get(page + (int(m.group(1), 0) if m else 0))
+          def label(t):
+              p = plt_name(t)
+              if p: return p + '@plt'
+              return names.get(t, 'sub_%x' % t)
+          def cstr(a):
+              if sec(a) not in ('.rodata', '.data', '.data.rel.ro'): return None
+              b = read(a, 160).split(b'\0')[0]
+              if len(b) >= 4 and all(32 <= c < 127 or c in (9, 10) for c in b): return b.decode()
+          def walk(lo, hi):
+              pages, out = {}, []
+              for i in md.disasm(read(lo, hi - lo), lo):
+                  note = ''
+                  ops = i.op_str
+                  r = ops.split(',')[0].strip()
+                  if i.mnemonic == 'adrp':
+                      pages[r] = int(ops.split('#')[1], 16)
+                  elif i.mnemonic in ('bl', 'b') and ops.startswith('#'):
+                      t = int(ops[1:], 16)
+                      if i.mnemonic == 'bl' or not lo <= t < hi: note = '-> ' + label(t)
+                  else:
+                      m = re.search(r'\b(x\d+), #(0x[0-9a-f]+|\d+)\]?$', ops) if i.mnemonic in ('add', 'ldr', 'ldrb', 'ldrh', 'str', 'strb', 'strh', 'ldrsw') else None
+                      if m and m.group(1) in pages:
+                          a = pages[m.group(1)] + int(m.group(2), 0)
+                          s = cstr(a)
+                          note = '; %x %s%s' % (a, sec(a), (' "%s"' % s.replace('\n', ' ')) if s else (' ' + got[a] if a in got else ''))
+                  out.append((i.address, i.mnemonic, i.op_str, note))
+              return out
+          text = ef.get_section_by_name('.text')
+          base, blob = text['sh_addr'], text.data()
+          calls = {}
+          for k, (w,) in enumerate(struct.iter_unpack('<I', blob[:len(blob) & ~3])):
+              op = w >> 26
+              if op in (0x25, 0x05):
+                  imm = w & 0x3ffffff
+                  if imm & 0x2000000: imm -= 0x4000000
+                  calls.setdefault(base + 4*k + 4*imm, []).append(base + 4*k)
+          data_refs = {}
+          for n in ('.data', '.data.rel.ro', '.init_array'):
+              s = ef.get_section_by_name(n)
+              if s:
+                  b = s.data()
+                  for k, (q,) in enumerate(struct.iter_unpack('<Q', b[:len(b) & ~7])):
+                      if q: data_refs.setdefault(q, []).append(s['sh_addr'] + 8*k)
+          def refs(start):
+              return sorted(set(rel.get(start, []) + data_refs.get(start, [])))
+          addrs = [int(x, 16) for x in os.environ['ADDRS'].split()]
+          print('ADDR', ' '.join('%x=%s' % (a, sec(a)) for a in addrs))
+          for g in (0x31EA500, 0x31EAA48):
+              print('GOT %x = %s' % (g, got.get(g)))
+          pc = addrs[0]
+          f = func(pc)
+          if not f: f = (pc - 0x400, pc + 0x80); print('no FDE, window only')
+          lo, hi = f
+          print('FUNCTION %x-%x size %d %s' % (lo, hi, hi - lo, names.get(lo, '')))
+          print('VTABLE/DATA refs:', ['%x' % x for x in refs(lo)][:20])
+          code = walk(lo, hi)
+          idx = next((k for k, c in enumerate(code) if c[0] >= pc), 0)
+          show = code if len(code) <= 700 else code[:60] + code[max(60, idx-350):idx+120]
+          for a, m, o, n in show:
+              mark = '>>PC' if a == pc else ('>>LR' if a in addrs[1:] else '    ')
+              print('%s %x %s %s %s' % (mark, a, m, o, n))
+          def summary(s, e, depth, seen):
+              code = walk(s, e)
+              strs = [n for _, _, _, n in code if '"' in n]
+              cals = []
+              for _, m, _, n in code:
+                  if n.startswith('-> ') and n[3:] not in cals: cals.append(n[3:])
+              pad = '  ' * depth
+              print('%s== %x size %d %s' % (pad, s, e - s, names.get(s, '')))
+              for x in strs[:15]: print(pad + '   str ' + x)
+              print(pad + '   calls ' + ' '.join(cals[:25]))
+              r = refs(s)
+              if r: print(pad + '   data refs ' + ' '.join('%x' % x for x in r[:8]))
+          print('--- CALLERS')
+          seen, level = {lo}, [lo]
+          for depth in range(1, 5):
+              nxt = []
+              for t in level:
+                  sites = calls.get(t, [])
+                  print('callers of %x: %d %s' % (t, len(sites), ' '.join('%x' % x for x in sites[:12])))
+                  for c in sites[:6]:
+                      g = func(c)
+                      if g and g[0] not in seen:
+                          seen.add(g[0]); nxt.append(g[0]); summary(g[0], g[1], depth, seen)
+              level = nxt[:10]
+          print('--- CALLEES of the crashing function')
+          for a, m, o, n in code:
+              if m == 'bl' and o.startswith('#'):
+                  t = int(o[1:], 16); g = func(t)
+                  if g and t not in seen: seen.add(t); summary(g[0], g[1], 1, seen)
+          PY
+          ./v/bin/python a.py
