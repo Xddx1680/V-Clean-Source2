@@ -1,6 +1,6 @@
 name: Import app icon
 
-# Writes icon.png of tanakorn1680/photo over res/mipmap-*/ic_launcher.png and commits to the chosen branch.
+# Writes icon.jpg of tanakorn1680/photo over res/mipmap-*/ic_launcher.png and commits to the chosen branch.
 # No APK build.
 
 on:
@@ -43,7 +43,7 @@ jobs:
           import hashlib, pathlib, re
           from PIL import Image
 
-          src = Image.open('../photo/icon.png')
+          src = Image.open('../photo/icon.jpg')
           print('source:', src.format, src.size, src.mode)
           rgba = src.convert('RGBA')
           manifest = pathlib.Path('docs/REFERENCE-LAUNCHER-RES.sha256')
