@@ -1,0 +1,71 @@
+name: Thai patch dex
+
+# Builds modules/thai-patch and commits its classes.dex to server/thai/ of the chosen branch. No app build.
+# Run it after a change to modules/thai-patch, before the trainer update button of tanakorn1680/P.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch of tanakorn1680/V-Clean-Source
+        default: feature/coop-room
+
+permissions:
+  contents: read
+
+jobs:
+  dex:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - run: |
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.8.1"
+          build-root-directory: src
+
+      - name: Build the dex
+        working-directory: src
+        run: |
+          set -euo pipefail
+          gradle :modules:thai-patch:assembleRelease --no-daemon --stacktrace
+          apk="$(ls modules/thai-patch/build/outputs/apk/release/*.apk | head -n1)"
+          if [ "$(unzip -Z1 "$apk" | grep -c '\.dex$')" != 1 ]; then
+            echo "::error::expected one dex file"; exit 1
+          fi
+          unzip -p "$apk" classes.dex > server/thai/classes.dex
+          ls -l server/thai/classes.dex
+
+      - name: Commit and push
+        working-directory: src
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add server/thai/classes.dex
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "thai: classes.dex from modules/thai-patch"
+            git pull --rebase origin "${{ inputs.branch }}"
+            git push origin "HEAD:${{ inputs.branch }}"
+          fi
+          git log -1 --format='head: %H'
