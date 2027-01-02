@@ -1,0 +1,62 @@
+name: Import app icon
+
+# Writes icon.png of tanakorn1680/photo over res/mipmap-*/ic_launcher.png and commits to the chosen branch.
+# No APK build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch of tanakorn1680/V-Clean-Source
+        default: feature/coop-room
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/photo
+          path: photo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          filter: blob:none
+          sparse-checkout: |
+            app/src/main/res
+            docs
+
+      - name: Convert, commit and push
+        working-directory: src
+        run: |
+          set -euo pipefail
+          echo "source: $(identify -format '%m %wx%h alpha=%A' ../photo/icon.png)"
+          # square PNG per density; a non-square picture is padded with transparency, never cropped or stretched
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            d="${pair%:*}"
+            s="${pair#*:}"
+            f="app/src/main/res/mipmap-$d/ic_launcher.png"
+            convert ../photo/icon.png -resize "${s}x${s}" -background none -gravity center -extent "${s}x${s}" -strip "PNG32:$f"
+            sha="$(sha256sum "$f" | cut -d' ' -f1)"
+            sed -i "s|^[0-9a-f]*  mipmap-$d/ic_launcher.png\$|$sha  mipmap-$d/ic_launcher.png|" docs/REFERENCE-LAUNCHER-RES.sha256
+            identify "$f"
+          done
+          (cd app/src/main/res && sha256sum -c ../../../../docs/REFERENCE-LAUNCHER-RES.sha256)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/res docs/REFERENCE-LAUNCHER-RES.sha256
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Assets: app icon from tanakorn1680/photo"
+            git pull --rebase origin "${{ inputs.branch }}"
+            git push origin "HEAD:${{ inputs.branch }}"
+          fi
+          git log -1 --format='head: %H %s'
