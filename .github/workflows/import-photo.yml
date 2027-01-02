@@ -1,0 +1,54 @@
+name: Import launcher photo
+
+# Copies background2.jpg of tanakorn1680/photo over assets/launcher/background2.jpg and commits to the chosen branch.
+# No APK build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch of tanakorn1680/V-Clean-Source
+        default: feature/coop-room
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/photo
+          path: photo
+
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+          filter: blob:none
+          sparse-checkout: |
+            app/src/main/assets/launcher
+
+      - name: Copy, commit and push
+        working-directory: src
+        run: |
+          set -euo pipefail
+          cp ../photo/background2.jpg app/src/main/assets/launcher/background2.jpg
+          cd app/src/main/assets
+          sha="$(sha256sum launcher/background2.jpg | cut -d' ' -f1)"
+          echo "sha256 $sha"
+          sed -i "s|^[0-9a-f]*  launcher/background2.jpg\$|$sha  launcher/background2.jpg|" REFERENCE-LAUNCHER-UI.sha256
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add launcher/background2.jpg REFERENCE-LAUNCHER-UI.sha256
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Assets: launcher background2 from tanakorn1680/photo"
+            git pull --rebase origin "${{ inputs.branch }}"
+            git push origin "HEAD:${{ inputs.branch }}"
+          fi
+          git log -1 --format='head: %H %s'
