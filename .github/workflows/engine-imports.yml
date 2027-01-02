@@ -1,0 +1,34 @@
+name: Engine imports
+
+# Diagnosis only: prints which file IO functions each native library of V-Clean-Source imports. Builds nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit of tanakorn1680/V-Clean-Source"
+        required: false
+        default: "feature/coop-room"
+
+permissions:
+  contents: read
+
+jobs:
+  imports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tanakorn1680/V-Clean-Source
+          ref: ${{ github.event.inputs.ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          filter: blob:none
+          sparse-checkout: |
+            app/src/main/assets/engine
+            app/src/main/jniLibs
+      - name: File IO imports
+        run: |
+          for f in app/src/main/assets/engine/*.bin app/src/main/jniLibs/arm64-v8a/*.so; do
+            echo "=== $f $(stat -c %s "$f")"
+            echo "IMPORTS: $(readelf -W --dyn-syms "$f" 2>/dev/null | awk '$7=="UND"{print $8}' | sed 's/@.*//' | grep -Ei 'open|read|seek|tell|mmap|stat|syscall|dlsym|dlopen|sendfile|aio|asset|getc|gets|_io_' | sort -u | tr '\n' ' ')"
+            echo "RELOCS: $(readelf -W -r "$f" 2>/dev/null | awk '$5 ~ /^(read|__read_chk|fread|lseek|open|fopen)(@|$)/{print $3":"$5}' | tr '\n' ' ')"
+          done
